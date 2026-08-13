@@ -194,6 +194,23 @@ impl YaziTracker {
         Self::default()
     }
 
+    /// Record where a Yazi was started, before it has reported anything.
+    ///
+    /// `ya sub` only publishes *changes*: a freshly opened Yazi that has not
+    /// moved emits nothing at all, so the tracker would be empty and the
+    /// handoff would refuse until the user pressed an arrow key. sshw chose
+    /// that starting directory, so it can say so — and `prefix+e` works on the
+    /// very first keypress.
+    ///
+    /// Never overwrites a real event; the first `cd` replaces this.
+    pub fn seed(&mut self, client: ClientId, cwd: impl Into<String>) {
+        let entry = self.tabs.entry((client, 1)).or_default();
+        if entry.cwd.is_none() {
+            entry.cwd = Some(cwd.into());
+        }
+        self.active.get_or_insert((client, 1));
+    }
+
     /// Fold one event into the picture.
     pub fn apply(&mut self, event: &YaziEvent) {
         let key = (event.sender, event.tab);
@@ -408,11 +425,21 @@ fn run_once(
 ) -> Result<String> {
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
-        .stdin(Stdio::null())
+        // NOT null. `sub_argv` passes -tt so the remote `ya sub` gets a pty and
+        // dies with the connection instead of being orphaned — but ssh with a
+        // pty also reads stdin, and /dev/null is instant EOF, which makes ssh
+        // close the session immediately. Under a daemonised server (stdin
+        // already /dev/null) that silently killed every subscription, and with
+        // it the whole Yazi handoff. Holding a pipe open keeps ssh alive;
+        // dropping it at stop time is what tears the session down.
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
+    // Held, not used. The moment this drops, ssh sees EOF on stdin and closes
+    // the session — which is precisely how `stop()` tears the subscription down.
+    let _keepalive = child.stdin.take();
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
 
@@ -727,6 +754,47 @@ mod tests {
         assert_eq!(tracker.target(), Some("/a"));
         // Empty channel, still non-blocking.
         assert_eq!(tracker.pump(&rx), 0);
+    }
+
+    #[test]
+    fn a_seeded_browser_answers_before_yazi_has_said_anything() {
+        // `ya sub` publishes only changes, so a Yazi that has not moved is
+        // invisible. Without seeding, the handoff refuses until the user
+        // presses an arrow key — which is not a thing anyone should have to
+        // learn.
+        let mut tracker = YaziTracker::new();
+        tracker.seed(7, "/home/claude/repositories");
+        assert_eq!(
+            tracker.get(7, 1).unwrap().target(),
+            Some("/home/claude/repositories")
+        );
+    }
+
+    #[test]
+    fn a_real_event_replaces_the_seed() {
+        let mut tracker = YaziTracker::new();
+        tracker.seed(7, "/home/claude");
+        tracker.apply(&YaziEvent {
+            kind: EventKind::Cd,
+            sender: 7,
+            tab: 1,
+            url: Some("/srv/api".to_string()),
+        });
+        assert_eq!(tracker.get(7, 1).unwrap().cwd.as_deref(), Some("/srv/api"));
+    }
+
+    #[test]
+    fn seeding_twice_does_not_clobber_a_real_position() {
+        let mut tracker = YaziTracker::new();
+        tracker.seed(7, "/home/claude");
+        tracker.apply(&YaziEvent {
+            kind: EventKind::Cd,
+            sender: 7,
+            tab: 1,
+            url: Some("/srv/api".to_string()),
+        });
+        tracker.seed(7, "/home/claude");
+        assert_eq!(tracker.get(7, 1).unwrap().cwd.as_deref(), Some("/srv/api"));
     }
 
     #[test]

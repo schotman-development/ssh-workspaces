@@ -204,10 +204,8 @@ impl App {
                 pixel_width: 0,
                 pixel_height: 0,
             };
-            match self
-                .runtime
-                .spawn_pane(id, &kind, &host, &self.commands, size)
-            {
+            let commands = self.commands_for(&host);
+            match self.runtime.spawn_pane(id, &kind, &host, &commands, size) {
                 Ok(()) => {
                     if let Some(pane) = self.session.pane_mut(id) {
                         pane.state = PaneState::Running;
@@ -345,6 +343,47 @@ impl App {
         }
     }
 
+    /// Run a command and forget about it.
+    ///
+    /// Nothing is captured — no pane, no output, no exit status. That is what
+    /// `kind = "shell"` asks for, and collecting output nobody reads would only
+    /// be a way to block on a full pipe.
+    pub fn run_detached(&mut self, command: &str, on_host: bool) {
+        let argv = if on_host {
+            let Some(ws) = self.session.active_workspace() else {
+                self.toast(Level::Warn, "no workspace — nothing to run this on");
+                return;
+            };
+            sshw_ssh::ssh_argv(&ws.host_alias, &["sh", "-lc", command])
+        } else {
+            vec!["sh".to_string(), "-lc".to_string(), command.to_string()]
+        };
+        let result = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Err(err) = result {
+            self.toast(Level::Error, format!("could not run {command:?}: {err}"));
+        }
+    }
+
+    /// Commands for one host: the defaults, with its `[hosts.<alias>]` block
+    /// applied on top.
+    pub fn commands_for(&self, alias: &str) -> Commands {
+        let host = self.cfg.host(alias);
+        let mut commands = self.commands.clone();
+        if let Some(browse) = host.browse {
+            commands.browse = Some(browse);
+        }
+        if let Some(editor) = host.editor {
+            commands.editor = editor;
+        }
+        commands.start_dir = host.default_dir;
+        commands
+    }
+
     /// Fill in anything a client could not know when it asked for a pane.
     ///
     /// A browser pane needs a globally unique `--client-id`, and the server is
@@ -413,15 +452,26 @@ impl App {
             self.toast(Level::Warn, format!("{host} is not connected"));
             return;
         };
+        // `open_target = "hover"` is documented to fall back to the directory
+        // when nothing is highlighted, and a freshly opened Yazi has emitted
+        // `cd` but no `hover` yet — which is exactly when someone reaches for
+        // the key. Falling back is the difference between "it works" and "it
+        // works after you press an arrow key first".
         let path = if hovered {
-            conn.target_of(client_id).map(str::to_string)
+            conn.target_of(client_id)
+                .or_else(|| conn.cwd_of(client_id))
+                .map(str::to_string)
         } else {
             conn.cwd_of(client_id).map(str::to_string)
         };
         let Some(path) = path else {
             self.toast(
                 Level::Warn,
-                "Yazi has not reported a path yet — move the cursor once",
+                format!(
+                    "Yazi #{client_id} has not reported a path yet — move the cursor once \
+                     (known browsers: {:?})",
+                    conn.tracker.clients()
+                ),
             );
             return;
         };

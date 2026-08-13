@@ -223,12 +223,32 @@ impl Runtime {
         // Programs that ask "am I in a terminal that can do colour?" get the
         // same answer sshw itself got, so a pane looks like the outer terminal.
         cmd = cmd.env("TERM", "xterm-256color");
+        // Seed the tracker with where this browser is about to start, since
+        // `ya sub` will say nothing until it moves.
+        if let PaneKind::Browser { client_id } = kind
+            && let Ok(start) = self.browser_start_dir(host, cmds)
+            && let Some(conn) = self.hosts.get_mut(host)
+        {
+            conn.tracker.seed(*client_id, start);
+        }
+
         let (tap, output) = channel();
         let session = PtySession::spawn_tapped(cmd, size, 10_000, Some(tap))
             .with_context(|| format!("starting {}", argv.join(" ")))?;
         self.panes.insert(id, session);
         self.taps.insert(id, output);
         Ok(())
+    }
+
+    /// Where a browser pane starts: `default_dir` if set, else the remote home.
+    fn browser_start_dir(&self, host: &str, cmds: &Commands) -> Result<String> {
+        let caps = self
+            .caps(host)
+            .ok_or_else(|| anyhow!("{host} is not connected yet"))?;
+        Ok(match cmds.start_dir.as_deref() {
+            Some(dir) => caps.abs_path(dir),
+            None => caps.home.clone(),
+        })
     }
 
     /// The exact command line a pane kind turns into.
@@ -248,7 +268,7 @@ impl Runtime {
                 let yazi = caps.yazi.as_deref().ok_or_else(|| {
                     anyhow!("{host} has no yazi on its PATH — install it there to browse")
                 })?;
-                let start = caps.home.clone();
+                let start = self.browser_start_dir(host, cmds)?;
                 let id = client_id.to_string();
                 let browse = cmds.browse.as_deref().unwrap_or(yazi);
 
@@ -278,6 +298,17 @@ impl Runtime {
             PaneKind::LocalShell => {
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
                 vec![shell]
+            }
+
+            // A `[[keys.command]]` pane. The string goes to a shell rather than
+            // being split here, so a binding can use pipes and quoting the way
+            // the user wrote it.
+            PaneKind::Command { command, on_host } => {
+                if *on_host {
+                    ssh_argv_tty(host, &["sh", "-lc", command])
+                } else {
+                    vec!["sh".to_string(), "-lc".to_string(), command.clone()]
+                }
             }
         })
     }
@@ -393,6 +424,8 @@ pub struct Commands {
     pub editor_args: Vec<String>,
     /// Override for the remote browser; `None` uses whatever the probe found.
     pub browse: Option<String>,
+    /// Where a browser pane starts, instead of the remote `$HOME`.
+    pub start_dir: Option<String>,
 }
 
 impl Default for Commands {
@@ -403,6 +436,7 @@ impl Default for Commands {
             // panes out of the editor's telemetry.
             editor_args: vec!["--no-upgrade-check".to_string()],
             browse: None,
+            start_dir: None,
         }
     }
 }

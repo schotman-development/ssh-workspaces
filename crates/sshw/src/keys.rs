@@ -82,6 +82,100 @@ pub fn is_prefix(event: &KeyEvent, prefix: (KeyModifiers, KeyCode)) -> bool {
     (event.modifiers & relevant) == (mods & relevant) && event.code == code
 }
 
+/// Every action's config name, paired with the action.
+///
+/// This table is the single source of truth for what `[keys]` accepts. A name
+/// here is bindable; a name not here is a typo, and is reported as one.
+pub const ACTION_NAMES: &[(&str, Action)] = &[
+    ("detach", Action::Quit),
+    ("help", Action::Help),
+    ("workspace_picker", Action::HostPicker),
+    ("close_workspace", Action::CloseWorkspace),
+    ("next_workspace", Action::NextWorkspace),
+    ("previous_workspace", Action::PrevWorkspace),
+    ("new_tab", Action::NewTab),
+    ("close_tab", Action::CloseTab),
+    ("next_tab", Action::NextTab),
+    ("previous_tab", Action::PrevTab),
+    ("split_vertical", Action::Split(Dir::Vertical)),
+    ("split_horizontal", Action::Split(Dir::Horizontal)),
+    ("close_pane", Action::ClosePane),
+    ("zoom", Action::Zoom),
+    ("focus_pane_left", Action::Focus(Direction::Left)),
+    ("focus_pane_down", Action::Focus(Direction::Down)),
+    ("focus_pane_up", Action::Focus(Direction::Up)),
+    ("focus_pane_right", Action::Focus(Direction::Right)),
+    ("cycle_pane_next", Action::CycledPane),
+    ("toggle_sidebar", Action::ToggleSidebar),
+    ("open_in_editor", Action::OpenInEditor),
+    ("new_browser_pane", Action::NewBrowser),
+    ("new_remote_shell", Action::NewRemoteShell),
+    ("new_local_shell", Action::NewLocalShell),
+    ("reconnect_host", Action::Reconnect),
+];
+
+/// Reject `[keys]` entries that name no action, or no key.
+pub fn validate_bindings(
+    bindings: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    for (name, key) in bindings {
+        // `prefix` and `command` are handled as their own config fields.
+        if name == "prefix" || name == "command" {
+            continue;
+        }
+        if !ACTION_NAMES.iter().any(|(n, _)| n == name) {
+            anyhow::bail!(
+                "[keys] {name:?} is not an action — try one of: {}",
+                ACTION_NAMES
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        // "prefix+e" is the documented spelling; the prefix part is implied,
+        // since every action binding is read in prefix mode.
+        let bare = key.strip_prefix("prefix+").unwrap_or(key);
+        if parse_key(bare).is_none() {
+            anyhow::bail!("[keys] {name} = {key:?} is not a key");
+        }
+    }
+    Ok(())
+}
+
+/// Prefix-mode bindings: the defaults, with the user's overrides applied.
+#[derive(Debug, Clone, Default)]
+pub struct Keymap {
+    overrides: Vec<((KeyModifiers, KeyCode), Action)>,
+}
+
+impl Keymap {
+    pub fn from_config(bindings: &std::collections::BTreeMap<String, String>) -> Self {
+        let mut overrides = Vec::new();
+        for (name, key) in bindings {
+            let Some((_, action)) = ACTION_NAMES.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            let bare = key.strip_prefix("prefix+").unwrap_or(key);
+            if let Some(parsed) = parse_key(bare) {
+                overrides.push((parsed, *action));
+            }
+        }
+        Keymap { overrides }
+    }
+
+    /// Resolve a key pressed after the prefix. Overrides win over defaults.
+    pub fn resolve(&self, event: &KeyEvent) -> Option<Action> {
+        let relevant = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
+        for ((mods, code), action) in &self.overrides {
+            if *code == event.code && (event.modifiers & relevant) == (*mods & relevant) {
+                return Some(*action);
+            }
+        }
+        resolve(event)
+    }
+}
+
 /// Resolve a key pressed *after* the prefix.
 ///
 /// Defaults match Herdr's wherever an equivalent exists, plus the sshw-specific
@@ -269,5 +363,36 @@ mod tests {
             &with(KeyCode::Char('b'), KeyModifiers::ALT),
             prefix
         ));
+    }
+}
+
+#[cfg(test)]
+mod keymap_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_rebinding_from_config_actually_resolves() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert("open_in_editor".to_string(), "o".to_string());
+        let map = Keymap::from_config(&bindings);
+        let event = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE);
+        assert_eq!(map.resolve(&event), Some(Action::OpenInEditor));
+    }
+
+    #[test]
+    fn the_prefix_prefixed_spelling_works_too() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert("new_browser_pane".to_string(), "prefix+g".to_string());
+        let map = Keymap::from_config(&bindings);
+        let event = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE);
+        assert_eq!(map.resolve(&event), Some(Action::NewBrowser));
+    }
+
+    #[test]
+    fn defaults_still_apply_where_nothing_was_rebound() {
+        let map = Keymap::from_config(&BTreeMap::new());
+        let event = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
+        assert_eq!(map.resolve(&event), Some(Action::OpenInEditor));
     }
 }

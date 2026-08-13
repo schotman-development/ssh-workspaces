@@ -56,6 +56,8 @@ pub struct Client {
     pub session: Session,
     pub hosts: Vec<SshHost>,
     pub cfg: Config,
+    /// Resolved once at startup; the UI never re-reads config.
+    pub theme: crate::theme::Theme,
     pub mode: Mode,
     pub toasts: Vec<Toast>,
     pub quit: bool,
@@ -73,6 +75,7 @@ pub struct Client {
     tx: Sender<RequestFrame>,
     rx: Receiver<ServerMessage>,
     next_id: u64,
+    keymap: keys::Keymap,
     prefix: (KeyModifiers, crossterm::event::KeyCode),
 }
 
@@ -117,9 +120,15 @@ impl Client {
         let prefix = keys::parse_key(&cfg.keys.prefix)
             .unwrap_or((KeyModifiers::CONTROL, crossterm::event::KeyCode::Char('b')));
 
+        // A bad palette is a startup error, not a drawing-time surprise; the
+        // config was already validated, so this cannot realistically fail.
+        let theme = cfg.theme().unwrap_or_default();
+        let keymap = keys::Keymap::from_config(&cfg.keys.bindings);
         let mut client = Client {
             session: Session::new(),
             hosts: sshw_ssh::hosts(),
+            theme,
+            keymap,
             cfg,
             mode: Mode::Terminal,
             toasts: Vec::new(),
@@ -158,7 +167,30 @@ impl Client {
         let _ = self.tx.send(RequestFrame::new(id, request));
     }
 
+    /// The `[[keys.command]]` pane this key asks for, if any.
+    fn custom_command(
+        &self,
+        event: &KeyEvent,
+    ) -> Option<(String, bool, crate::config::CommandKind)> {
+        let relevant = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
+        for command in &self.cfg.keys.command {
+            let bare = command.key.strip_prefix("prefix+").unwrap_or(&command.key);
+            let Some((mods, code)) = keys::parse_key(bare) else {
+                continue;
+            };
+            if code == event.code && (event.modifiers & relevant) == (mods & relevant) {
+                return Some((command.command.clone(), command.host, command.kind));
+            }
+        }
+        None
+    }
+
     pub fn toast(&mut self, level: Level, text: impl Into<String>) {
+        // `[ui.toast] mode = "off"` means the user does not want pop-ups; the
+        // status bar still carries connection state, so nothing is lost silently.
+        if self.cfg.ui.toast.mode == crate::config::ToastMode::Off {
+            return;
+        }
         self.toasts.push(Toast {
             level,
             text: text.into(),
@@ -306,7 +338,19 @@ impl Client {
                     self.send_input(&bytes);
                     return;
                 }
-                if let Some(action) = keys::resolve(&event) {
+                // A `[[keys.command]]` binding wins over an action, so a user
+                // can deliberately shadow one.
+                if let Some((command, on_host, kind)) = self.custom_command(&event) {
+                    match kind {
+                        crate::config::CommandKind::Shell => {
+                            self.request(Request::RunDetached { command, on_host })
+                        }
+                        crate::config::CommandKind::Pane => self.request(Request::Split {
+                            dir: Dir::Vertical,
+                            kind: sshw_proto::PaneKind::Command { command, on_host },
+                        }),
+                    }
+                } else if let Some(action) = self.keymap.resolve(&event) {
                     self.act(action);
                 }
             }

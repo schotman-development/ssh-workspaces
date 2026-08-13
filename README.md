@@ -77,9 +77,18 @@ server, and `sshw` brings them back with every terminal repainted from replay.
 Close the laptop lid, lose the wifi, kill the terminal — the remote shells, the
 Yazi and the editor are all still there.
 
+Configuration works: twelve built-in themes plus `[theme.custom]` token
+overrides (Herdr's token names are accepted, so a palette pastes across),
+per-host `[hosts.<alias>]` blocks for start directory, sidebar colour and
+per-host commands, rebindable actions, and `[[keys.command]]` custom commands
+that open a pane or run detached, locally or on the host.
+
+`sshw --default-config` prints an annotated file where every setting is real —
+a test parses it, uncomments it, and validates it, so the example can never
+document something that does not exist.
+
 Not yet: sessions are not persisted across a *server* restart, so a reboot loses
-them. Mouse support, theming, and rebindable keys are stubs — `[theme]` and
-`[[keys.command]]` in the example config are not read yet.
+them. No mouse support.
 
 See `docs/cli-contracts.md` for the verified behaviour of the tools this builds
 on — including the one that bites: Fresh's advertised `user@host:path` syntax
@@ -96,6 +105,7 @@ sshw sessions --kill work # stop a session and everything it owns
 sshw hosts                # what sshw found in ~/.ssh/config
 sshw probe prod           # is it reachable, and does it have yazi?
 sshw explain prod ~/srv   # the exact commands, without running them
+sshw --default-config     # an annotated config where every setting works
 ```
 
 | Key | |

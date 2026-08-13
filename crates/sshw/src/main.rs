@@ -6,6 +6,7 @@ mod config;
 mod keys;
 mod runtime;
 mod server;
+mod theme;
 mod ui;
 
 use std::io::{self, Write};

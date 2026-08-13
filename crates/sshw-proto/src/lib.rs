@@ -211,6 +211,14 @@ pub enum Request {
         forward: bool,
     },
 
+    /// Run a `[[keys.command]]` with `kind = "shell"`: detached, no pane, no
+    /// output collected. The server runs it because only the server has the
+    /// host connection.
+    RunDetached {
+        command: String,
+        on_host: bool,
+    },
+
     /// Detach this client. The server and every pane keep running.
     Bye,
     /// Stop the server and everything it owns.

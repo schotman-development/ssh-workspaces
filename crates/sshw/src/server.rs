@@ -318,6 +318,10 @@ impl Server {
                 Response::Ok
             }
 
+            Request::RunDetached { command, on_host } => {
+                self.app.run_detached(&command, on_host);
+                Response::Ok
+            }
             Request::Bye => {
                 self.clients.retain(|c| c.id != client);
                 Response::Ok

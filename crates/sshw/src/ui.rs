@@ -6,19 +6,48 @@ use ratatui::layout::{Constraint, Direction as LayoutDir, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
-use sshw_proto::{ConnState, PaneKind, Rect as ProtoRect};
+use sshw_proto::{ConnState, Rect as ProtoRect};
 use sshw_term::TerminalView;
 
 use crate::client::{Client, Level, Mode};
 
-const ACCENT: Color = Color::Rgb(217, 119, 87);
-const DIM: Color = Color::Rgb(120, 118, 112);
-const OK: Color = Color::Rgb(92, 123, 53);
-const WARN: Color = Color::Rgb(168, 98, 22);
-const ERR: Color = Color::Rgb(204, 47, 31);
+/// Palette for one frame, resolved from config once at startup.
+///
+/// Passed down rather than read from a global so the theme is a value like any
+/// other and a test can render with a known palette.
+#[derive(Debug, Clone, Copy)]
+struct P {
+    accent: Color,
+    dim: Color,
+    ok: Color,
+    warn: Color,
+    err: Color,
+    text: Color,
+    bg: Option<Color>,
+}
+
+impl From<crate::theme::Theme> for P {
+    fn from(t: crate::theme::Theme) -> Self {
+        P {
+            accent: t.accent,
+            dim: t.overlay,
+            ok: t.green,
+            warn: t.yellow,
+            err: t.red,
+            text: t.text,
+            bg: t.panel_bg,
+        }
+    }
+}
 
 pub fn draw(f: &mut Frame, app: &mut Client) {
     let area = f.area();
+    let p: P = app.theme.into();
+    // Paint the ground first. `panel_bg = "reset"` leaves it transparent, which
+    // is the only way to sit correctly on a translucent terminal.
+    if let Some(bg) = p.bg {
+        f.render_widget(Block::default().style(Style::default().bg(bg)), area);
+    }
 
     let (sidebar, main) = if app.session.sidebar_visible && area.width > 50 {
         let parts = Layout::default()
@@ -34,56 +63,81 @@ pub fn draw(f: &mut Frame, app: &mut Client) {
     };
 
     if let Some(rect) = sidebar {
-        draw_sidebar(f, app, rect);
+        draw_sidebar(f, app, rect, p);
     }
 
+    // One tab and `hide_tab_bar_when_single_tab` means the row is pure noise;
+    // reclaim it for the panes.
+    let tabs_high = if app.cfg.ui.hide_tab_bar_when_single_tab
+        && app
+            .session
+            .active_workspace()
+            .map(|w| w.tabs.len() <= 1)
+            .unwrap_or(false)
+    {
+        0
+    } else {
+        1
+    };
     let rows = Layout::default()
         .direction(LayoutDir::Vertical)
         .constraints([
-            Constraint::Length(1), // tab bar
-            Constraint::Min(1),    // panes
-            Constraint::Length(1), // status
+            Constraint::Length(tabs_high), // tab bar
+            Constraint::Min(1),            // panes
+            Constraint::Length(1),         // status
         ])
         .split(main);
 
-    draw_tabs(f, app, rows[0]);
-    draw_panes(f, app, rows[1]);
-    draw_status(f, app, rows[2]);
-    draw_toasts(f, app, main);
+    if tabs_high > 0 {
+        draw_tabs(f, app, rows[0], p);
+    }
+    draw_panes(f, app, rows[1], p);
+    draw_status(f, app, rows[2], p);
+    draw_toasts(f, app, main, p);
 
     match app.mode.clone() {
-        Mode::HostPicker { selected, filter } => draw_picker(f, app, area, selected, &filter),
-        Mode::Help => draw_help(f, area),
+        Mode::HostPicker { selected, filter } => draw_picker(f, app, area, selected, &filter, p),
+        Mode::Help => draw_help(f, area, p),
         _ => {}
     }
 }
 
-fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
+fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect, p: P) {
     let block = Block::default()
         .borders(Borders::RIGHT)
-        .border_style(Style::default().fg(DIM));
+        .border_style(Style::default().fg(p.dim));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
         " hosts",
-        Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+        Style::default().fg(p.dim).add_modifier(Modifier::BOLD),
     )));
 
     let active = app.session.active;
     for ws in &app.session.workspaces {
         let (icon, colour) = match &ws.conn {
-            ConnState::Connected => ("●", OK),
-            ConnState::Connecting => ("◐", WARN),
-            ConnState::Failed { .. } => ("✗", ERR),
-            ConnState::Disconnected => ("○", DIM),
+            ConnState::Connected => ("●", p.ok),
+            ConnState::Connecting => ("◐", p.warn),
+            ConnState::Failed { .. } => ("✗", p.err),
+            ConnState::Disconnected => ("○", p.dim),
         };
         let selected = Some(ws.id) == active;
+        // `[hosts.<alias>] color` exists so prod never looks like staging.
+        let host_colour = app
+            .cfg
+            .host(&ws.host_alias)
+            .color
+            .as_deref()
+            .and_then(crate::theme::parse_colour)
+            .unwrap_or(p.accent);
         let name_style = if selected {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
-        } else {
             Style::default()
+                .fg(host_colour)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(p.text)
         };
         lines.push(Line::from(vec![
             Span::raw(if selected { " ▸ " } else { "   " }),
@@ -102,7 +156,7 @@ fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
                     "     {}",
                     shorten(cwd, inner.width.saturating_sub(6) as usize)
                 ),
-                Style::default().fg(DIM),
+                Style::default().fg(p.dim),
             )));
         }
     }
@@ -111,11 +165,11 @@ fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "   no hosts open",
-            Style::default().fg(DIM),
+            Style::default().fg(p.dim),
         )));
         lines.push(Line::from(Span::styled(
             "   prefix+w",
-            Style::default().fg(DIM),
+            Style::default().fg(p.dim),
         )));
     }
 
@@ -126,16 +180,11 @@ fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             " panes",
-            Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+            Style::default().fg(p.dim).add_modifier(Modifier::BOLD),
         )));
         for pane in &tab.panes {
             let focused = tab.focused == Some(pane.id);
-            let label = match &pane.kind {
-                PaneKind::Browser { .. } => "yazi",
-                PaneKind::Editor { .. } => "fresh",
-                PaneKind::RemoteShell => "shell",
-                PaneKind::LocalShell => "local",
-            };
+            let label = pane.kind.label();
             let title = app
                 .term(pane.id)
                 .and_then(|t| t.label().map(str::to_string))
@@ -145,7 +194,7 @@ fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
                 Span::styled(
                     format!("{} {label}", pane.number),
                     if focused {
-                        Style::default().fg(ACCENT)
+                        Style::default().fg(p.accent)
                     } else {
                         Style::default()
                     },
@@ -156,7 +205,7 @@ fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
                     } else {
                         format!(" {}", shorten(&title, 12))
                     },
-                    Style::default().fg(DIM),
+                    Style::default().fg(p.dim),
                 ),
             ]));
         }
@@ -165,12 +214,12 @@ fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_tabs(f: &mut Frame, app: &Client, area: Rect) {
+fn draw_tabs(f: &mut Frame, app: &Client, area: Rect, p: P) {
     let Some(ws) = app.session.active_workspace() else {
         f.render_widget(
             Paragraph::new(Span::styled(
                 " sshw — prefix+w to open a host, prefix+? for help",
-                Style::default().fg(DIM),
+                Style::default().fg(p.dim),
             )),
             area,
         );
@@ -180,9 +229,9 @@ fn draw_tabs(f: &mut Frame, app: &Client, area: Rect) {
     for (i, tab) in ws.tabs.iter().enumerate() {
         let active = i == ws.active_tab;
         let style = if active {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(DIM)
+            Style::default().fg(p.dim)
         };
         spans.push(Span::styled(
             format!(" {} {} ", tab.number, tab.display_name()),
@@ -192,7 +241,7 @@ fn draw_tabs(f: &mut Frame, app: &Client, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
+fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect, p: P) {
     app.pane_rects.clear();
 
     let Some(ws) = app.session.active_workspace() else {
@@ -206,11 +255,11 @@ fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
                 Line::from(""),
                 Line::from(Span::styled(
                     "  prefix+w   choose a host from ~/.ssh/config",
-                    Style::default().fg(DIM),
+                    Style::default().fg(p.dim),
                 )),
                 Line::from(Span::styled(
                     "  prefix+?   all keys",
-                    Style::default().fg(DIM),
+                    Style::default().fg(p.dim),
                 )),
             ]),
             area,
@@ -258,12 +307,7 @@ fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
         }
 
         let inner = if borders {
-            let label = match &kind {
-                PaneKind::Browser { .. } => "yazi",
-                PaneKind::Editor { .. } => "fresh",
-                PaneKind::RemoteShell => "shell",
-                PaneKind::LocalShell => "local",
-            };
+            let label = kind.label();
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(if is_focused {
@@ -271,10 +315,10 @@ fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
                 } else {
                     BorderType::Plain
                 })
-                .border_style(Style::default().fg(if is_focused { ACCENT } else { DIM }))
+                .border_style(Style::default().fg(if is_focused { p.accent } else { p.dim }))
                 .title(Span::styled(
                     format!(" {number} {label} "),
-                    Style::default().fg(if is_focused { ACCENT } else { DIM }),
+                    Style::default().fg(if is_focused { p.accent } else { p.dim }),
                 ));
             let inner = block.inner(outer);
             f.render_widget(block, outer);
@@ -297,7 +341,7 @@ fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
             f.render_widget(
                 Paragraph::new(Span::styled(
                     format!(" {message}"),
-                    Style::default().fg(ERR),
+                    Style::default().fg(p.err),
                 )),
                 inner,
             );
@@ -312,48 +356,48 @@ fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
             }
         } else {
             f.render_widget(
-                Paragraph::new(Span::styled(" starting…", Style::default().fg(DIM))),
+                Paragraph::new(Span::styled(" starting…", Style::default().fg(p.dim))),
                 inner,
             );
         }
     }
 }
 
-fn draw_status(f: &mut Frame, app: &Client, area: Rect) {
+fn draw_status(f: &mut Frame, app: &Client, area: Rect, p: P) {
     let mut spans = Vec::new();
 
     if app.mode == Mode::Prefix {
         spans.push(Span::styled(
             " PREFIX ",
-            Style::default().bg(ACCENT).fg(Color::Black),
+            Style::default().bg(p.accent).fg(Color::Black),
         ));
     }
 
     if let Some(ws) = app.session.active_workspace() {
         spans.push(Span::styled(
             format!(" {} ", ws.display_name()),
-            Style::default().fg(ACCENT),
+            Style::default().fg(p.accent),
         ));
         if let ConnState::Failed { message } = &ws.conn {
             spans.push(Span::styled(
                 format!("{} ", first_line(message)),
-                Style::default().fg(ERR),
+                Style::default().fg(p.err),
             ));
         }
         // The live Yazi path doubles as a preview of what prefix+e would open.
         if let Some(target) = app.remote_path(ws, true) {
             spans.push(Span::styled(
                 format!("{} ", shorten(target, area.width as usize / 2)),
-                Style::default().fg(DIM),
+                Style::default().fg(p.dim),
             ));
         }
     }
 
-    spans.push(Span::styled("prefix+? help", Style::default().fg(DIM)));
+    spans.push(Span::styled("prefix+? help", Style::default().fg(p.dim)));
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_toasts(f: &mut Frame, app: &Client, area: Rect) {
+fn draw_toasts(f: &mut Frame, app: &Client, area: Rect, p: P) {
     if app.toasts.is_empty() {
         return;
     }
@@ -373,9 +417,9 @@ fn draw_toasts(f: &mut Frame, app: &Client, area: Rect) {
         .iter()
         .map(|t| {
             let colour = match t.level {
-                Level::Info => OK,
-                Level::Warn => WARN,
-                Level::Error => ERR,
+                Level::Info => p.ok,
+                Level::Warn => p.warn,
+                Level::Error => p.err,
             };
             Line::from(Span::styled(
                 shorten(&t.text, width.saturating_sub(2) as usize),
@@ -388,13 +432,13 @@ fn draw_toasts(f: &mut Frame, app: &Client, area: Rect) {
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(DIM)),
+                .border_style(Style::default().fg(p.dim)),
         ),
         rect,
     );
 }
 
-fn draw_picker(f: &mut Frame, app: &Client, area: Rect, selected: usize, filter: &str) {
+fn draw_picker(f: &mut Frame, app: &Client, area: Rect, selected: usize, filter: &str, p: P) {
     let hosts = app.filtered_hosts(filter);
     let width = 50.min(area.width.saturating_sub(4));
     let height = (hosts.len() as u16 + 4)
@@ -403,9 +447,9 @@ fn draw_picker(f: &mut Frame, app: &Client, area: Rect, selected: usize, filter:
     let rect = centred(area, width, height);
 
     let mut lines = vec![Line::from(vec![
-        Span::styled("host: ", Style::default().fg(DIM)),
-        Span::styled(filter.to_string(), Style::default().fg(ACCENT)),
-        Span::styled("▏", Style::default().fg(ACCENT)),
+        Span::styled("host: ", Style::default().fg(p.dim)),
+        Span::styled(filter.to_string(), Style::default().fg(p.accent)),
+        Span::styled("▏", Style::default().fg(p.accent)),
     ])];
 
     if hosts.is_empty() {
@@ -415,12 +459,12 @@ fn draw_picker(f: &mut Frame, app: &Client, area: Rect, selected: usize, filter:
             } else {
                 "  no match"
             },
-            Style::default().fg(DIM),
+            Style::default().fg(p.dim),
         )));
     }
     for (i, host) in hosts.iter().enumerate() {
         let style = if i == selected {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };
@@ -435,14 +479,14 @@ fn draw_picker(f: &mut Frame, app: &Client, area: Rect, selected: usize, filter:
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(ACCENT))
+                .border_style(Style::default().fg(p.accent))
                 .title(" open host "),
         ),
         rect,
     );
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
+fn draw_help(f: &mut Frame, area: Rect, p: P) {
     const ROWS: &[(&str, &str)] = &[
         ("prefix+w", "open a host from ~/.ssh/config"),
         ("prefix+y", "Yazi pane, on the host"),
@@ -462,7 +506,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
     let mut lines = vec![Line::from("")];
     for (key, what) in ROWS {
         lines.push(Line::from(vec![
-            Span::styled(format!("  {key:<22}"), Style::default().fg(ACCENT)),
+            Span::styled(format!("  {key:<22}"), Style::default().fg(p.accent)),
             Span::raw(*what),
         ]));
     }
@@ -471,7 +515,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(ACCENT))
+                .border_style(Style::default().fg(p.accent))
                 .title(" keys — any key closes "),
         ),
         rect,

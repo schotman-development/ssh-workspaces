@@ -65,6 +65,13 @@ pub enum PaneKind {
     Editor { target: RemoteUrl },
     /// A plain local shell, for `scp`, `git`, and everything the host cannot do.
     LocalShell,
+    /// A `[[keys.command]]` binding: an arbitrary command, on the host or
+    /// locally. `lazygit` on the remote is the motivating case.
+    Command {
+        command: String,
+        /// Run it through ssh on the workspace's host rather than locally.
+        on_host: bool,
+    },
 }
 
 impl PaneKind {
@@ -73,9 +80,12 @@ impl PaneKind {
     /// The server uses this to decide whether a pane's PTY command has to be
     /// wrapped in `ssh` and charged against the host's ControlMaster.
     pub fn runs_on_host(&self) -> bool {
+        if let PaneKind::Command { on_host, .. } = self {
+            return *on_host;
+        }
         match self {
             PaneKind::RemoteShell | PaneKind::Browser { .. } => true,
-            PaneKind::Editor { .. } | PaneKind::LocalShell => false,
+            PaneKind::Editor { .. } | PaneKind::LocalShell | PaneKind::Command { .. } => false,
         }
     }
 
@@ -86,6 +96,7 @@ impl PaneKind {
             PaneKind::Browser { .. } => "yazi",
             PaneKind::Editor { .. } => "fresh",
             PaneKind::LocalShell => "local",
+            PaneKind::Command { .. } => "cmd",
         }
     }
 
