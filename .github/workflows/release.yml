@@ -20,22 +20,27 @@ env:
 jobs:
   build:
     name: build ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - x86_64-unknown-linux-musl
-          - aarch64-unknown-linux-musl
+        include:
+          # Linux links fully static against musl, so one binary runs on any
+          # distro regardless of glibc vintage. No C toolchain, and no cross
+          # compiler for aarch64 — see .cargo/config.toml.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, static: true }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, static: true }
+          # macOS cannot be built anywhere but macOS: linking needs Apple's SDK
+          # and linker. Both arches build on the Apple Silicon runner, which
+          # cross-compiles to Intel natively. Mach-O binaries always link
+          # libSystem dynamically; that is normal and not a packaging failure.
+          - { os: macos-latest, target: aarch64-apple-darwin, static: false }
+          - { os: macos-latest, target: x86_64-apple-darwin, static: false }
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      # No cross toolchain and no C compiler are installed on purpose. Both
-      # targets link with the rust-lld that ships inside the toolchain, against
-      # a self-contained musl sysroot (see .cargo/config.toml). If this step
-      # ever needs `gcc-aarch64-linux-gnu`, something has regressed.
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -48,17 +53,36 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Verify the binary is actually static
+      - name: Verify the binary is what we think it is
+        shell: bash
         run: |
           BIN=target/${{ matrix.target }}/release/sshw
           file "$BIN"
-          # A dynamically linked artifact would defeat the whole distribution
-          # story, so fail loudly rather than shipping one.
-          file "$BIN" | grep -q "statically linked\|static-pie linked" \
-            || { echo "::error::$BIN is not statically linked"; exit 1; }
+          if [ "${{ matrix.static }}" = "true" ]; then
+            # A dynamically linked Linux artifact would defeat the whole
+            # distribution story, so fail loudly rather than ship one.
+            file "$BIN" | grep -q "statically linked\|static-pie linked" \
+              || { echo "::error::$BIN is not statically linked"; exit 1; }
+          else
+            otool -L "$BIN"
+            # Linking anything outside /usr/lib or /System means the user would
+            # need Homebrew for a binary we advertise as self-contained.
+            if otool -L "$BIN" | tail -n +2 | grep -vqE '^\s+(/usr/lib/|/System/)'; then
+              echo "::error::$BIN links a non-system library"; exit 1
+            fi
+            # Confirm the arch really is the one we claim; a silent host-arch
+            # build would ship an ARM binary to Intel users.
+            case "${{ matrix.target }}" in
+              aarch64-*) EXPECT=arm64 ;;
+              x86_64-*)  EXPECT=x86_64 ;;
+            esac
+            file "$BIN" | grep -q "$EXPECT" \
+              || { echo "::error::$BIN is not $EXPECT"; exit 1; }
+          fi
 
       - name: Package
         id: package
+        shell: bash
         run: |
           VERSION="${{ inputs.tag || github.ref_name }}"
           # The asset filename deliberately carries NO version, so that
@@ -73,8 +97,12 @@ jobs:
           cp crates/sshw/default-config.toml "dist/$DIR/config.example.toml"
           tar -czf "dist/$ASSET.tar.gz" -C dist "$DIR"
           # Checksum must name the asset as downloaded, so `sha256sum -c` works
-          # in the directory the user untars into.
-          ( cd dist && sha256sum "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256" )
+          # in the directory the user untars into. macOS has shasum, not sha256sum.
+          if command -v sha256sum >/dev/null; then
+            ( cd dist && sha256sum "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256" )
+          else
+            ( cd dist && shasum -a 256 "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256" )
+          fi
           echo "name=$ASSET" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4

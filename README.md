@@ -57,13 +57,29 @@ opens a *local* file, so `sshw` only ever emits the `ssh://` form.
 
 ## Install
 
-Static binaries for `x86_64` and `aarch64` Linux are attached to every
-[release](https://github.com/schotman-development/ssh-workspaces/releases). They
-depend on nothing — no glibc, no runtime.
+Prebuilt binaries are attached to every
+[release](https://github.com/schotman-development/ssh-workspaces/releases).
+
+| Platform | Asset |
+| --- | --- |
+| Linux, Intel/AMD | `sshw-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM | `sshw-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Apple Silicon | `sshw-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `sshw-x86_64-apple-darwin.tar.gz` |
 
 ```sh
-# x86_64; swap in aarch64-unknown-linux-musl for ARM
-curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/latest/download/sshw-x86_64-unknown-linux-musl.tar.gz | tar xz
+# pick your asset from the table above
+curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/latest/download/sshw-aarch64-apple-darwin.tar.gz | tar xz
+```
+
+The Linux builds are fully static — no glibc, no runtime, any distro. The macOS
+builds link only against system libraries, so they need no Homebrew.
+
+macOS will quarantine a binary downloaded with a browser. Either fetch it with
+`curl` as above, or clear the flag:
+
+```sh
+xattr -d com.apple.quarantine sshw
 ```
 
 > **Nothing is worth installing yet.** The only release so far is `v0.0.1`, a
@@ -78,15 +94,25 @@ curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/latest
 
 ## Build
 
-No C toolchain required, and none for cross-compiling either. The workspace links
-with the `rust-lld` that ships inside the Rust toolchain, against a self-contained
-musl sysroot, producing a single static binary per target.
-
 ```sh
-cargo build --release                                   # x86_64, the default target
-cargo build --release --target aarch64-unknown-linux-musl
+cargo build --release
 cargo test --workspace
 ```
+
+On macOS that is all there is to it. On Linux, the release targets are musl, and
+they need no C toolchain and no cross compiler — `rust-lld` ships inside the Rust
+toolchain and links against a self-contained musl sysroot:
+
+```sh
+cargo build --release --target x86_64-unknown-linux-musl
+cargo build --release --target aarch64-unknown-linux-musl   # cross-links from x86_64
+```
+
+If your Linux box has no C toolchain at all, the host gnu target cannot link, so
+pass `--target x86_64-unknown-linux-musl` for every build — or set it as your
+personal default in `~/.cargo/config.toml`, outside version control. The
+committed `.cargo/config.toml` deliberately pins no default target, because
+doing so would break the build on macOS.
 
 The SSH integration tests want a reachable host aliased `lo-test`. They skip
 themselves rather than fail when there isn't one, so a plain `cargo test` is green
@@ -103,6 +129,16 @@ on any machine.
 
 ## Requirements
 
-- `ssh` (OpenSSH) locally
-- [`fresh`](https://getfresh.dev/) locally
-- [`yazi`](https://yazi-rs.github.io/) and `ya` **on each host** you want to browse
+Runs on Linux and macOS. Windows is not supported: sshw is built on unix ptys
+and unix-domain control sockets throughout.
+
+**Locally**, wherever you run sshw:
+
+- `ssh` (OpenSSH) — preinstalled on both platforms
+- [`fresh`](https://getfresh.dev/)
+
+**On each host** you want to browse:
+
+- [`yazi`](https://yazi-rs.github.io/) and its `ya` companion binary
+
+The host needs nothing else — no agent, no daemon, no sshw installed remotely.

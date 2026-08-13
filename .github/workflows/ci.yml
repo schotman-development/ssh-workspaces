@@ -13,16 +13,24 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      # Both platforms run the full suite. sshw drives a pty and shells out to
+      # ssh, and those are exactly the places Linux and macOS differ, so testing
+      # only one of them would not tell us much.
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v5
 
       - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup target add x86_64-unknown-linux-musl
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
 
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -31,3 +39,28 @@ jobs:
       # answer, so this is green on a runner with no such host.
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+
+  # Proves the release targets still compile before a tag depends on it. Type
+  # checking is enough here: linking is what the release job exists to prove,
+  # and it needs the real runners to do it.
+  cross-check:
+    name: check ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-${{ matrix.target }}
+      - run: cargo check --workspace --all-targets --locked --target ${{ matrix.target }}

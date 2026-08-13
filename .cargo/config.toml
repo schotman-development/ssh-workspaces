@@ -1,22 +1,30 @@
-# This machine has no C compiler (no cc/gcc/clang), so rustc's default linker
-# driver is unavailable. We link with the rust-lld that ships inside the Rust
-# toolchain, against the self-contained musl sysroot (which bundles libc.a and
-# the crt objects). That removes the C toolchain requirement entirely and, as a
-# bonus, produces a static-pie binary that runs anywhere — which is exactly the
-# distribution story we want.
+# Linker configuration for the musl targets.
 #
-# If you are on a machine with a working C toolchain you can delete this file;
-# the project builds fine with the default gnu target too.
-
-[build]
-target = "x86_64-unknown-linux-musl"
+# These sections are the reason the Linux release binaries are fully static and
+# need no C toolchain to produce: we link with the `rust-lld` that ships inside
+# the Rust toolchain, against the self-contained musl sysroot (which bundles
+# libc.a and the crt objects). That also makes aarch64 cross-link from an x86_64
+# host with no cross compiler — without the aarch64 section below, cargo falls
+# back to the host `ld` and dies on "Relocations in generic ELF (EM: 183)".
+#
+# Note what is deliberately NOT here: a `[build] target = ...` line. Pinning a
+# default target would break `cargo build` on macOS, where the host target is
+# the correct one and Apple's linker is already present. Targets are selected
+# explicitly instead — by CI, and by you.
+#
+# If you are on Linux WITHOUT a C toolchain (no cc/gcc/clang), the host gnu
+# target cannot link. Build for musl explicitly:
+#
+#     cargo build --release --target x86_64-unknown-linux-musl
+#
+# or make it your personal default, outside version control, in
+# ~/.cargo/config.toml:
+#
+#     [build]
+#     target = "x86_64-unknown-linux-musl"
 
 [target.x86_64-unknown-linux-musl]
 rustflags = ["-C", "linker=rust-lld", "-C", "link-self-contained=yes"]
 
-# Same treatment for the aarch64 release target. Without this, `cargo build
-# --target aarch64-unknown-linux-musl` silently falls back to the host's
-# `cc`/`ld`, which cannot link ARM objects ("Relocations in generic ELF (EM: 183)").
-# rust-lld cross-links happily, so releases need no cross toolchain either.
 [target.aarch64-unknown-linux-musl]
 rustflags = ["-C", "linker=rust-lld", "-C", "link-self-contained=yes"]
