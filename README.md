@@ -73,7 +73,7 @@ curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/latest
 > real release. To fetch the stub anyway, name the tag explicitly:
 >
 > ```sh
-> curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/download/v0.0.1/sshw-v0.0.1-x86_64-unknown-linux-musl.tar.gz | tar xz
+> curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/download/v0.0.1/sshw-x86_64-unknown-linux-musl.tar.gz | tar xz
 > ```
 
 ## Build
