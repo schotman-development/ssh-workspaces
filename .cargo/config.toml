@@ -1,0 +1,15 @@
+# This machine has no C compiler (no cc/gcc/clang), so rustc's default linker
+# driver is unavailable. We link with the rust-lld that ships inside the Rust
+# toolchain, against the self-contained musl sysroot (which bundles libc.a and
+# the crt objects). That removes the C toolchain requirement entirely and, as a
+# bonus, produces a static-pie binary that runs anywhere — which is exactly the
+# distribution story we want.
+#
+# If you are on a machine with a working C toolchain you can delete this file;
+# the project builds fine with the default gnu target too.
+
+[build]
+target = "x86_64-unknown-linux-musl"
+
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "linker=rust-lld", "-C", "link-self-contained=yes"]

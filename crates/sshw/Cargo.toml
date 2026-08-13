@@ -1,0 +1,25 @@
+[package]
+name = "sshw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Terminal workspace manager for SSH hosts"
+
+[[bin]]
+name = "sshw"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+crossterm = { workspace = true }
+directories = { workspace = true }
+ratatui = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sshw-proto = { workspace = true }
+sshw-ssh = { workspace = true }
+sshw-term = { workspace = true }
+toml = { workspace = true }

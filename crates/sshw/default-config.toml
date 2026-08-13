@@ -1,0 +1,158 @@
+# sshw configuration
+# Place this file at ~/.config/sshw/config.toml
+#
+# Deliberately shaped like Herdr's config.toml so an existing [theme] block can be
+# pasted straight across. Print this file with `sshw --default-config`.
+
+[theme]
+# Built-in themes: catppuccin, terminal, tokyo-night, dracula, nord,
+#                  gruvbox, one-dark, solarized, kanagawa, rose-pine, vesper
+# name = "catppuccin"
+
+# Follow the host terminal's light/dark appearance.
+# auto_switch = false
+# dark_name = "catppuccin"
+# light_name = "catppuccin-latte"
+
+# Override individual color tokens on top of the base theme.
+# Accepts hex (#rrggbb), named colors, rgb(r,g,b), or panel_bg = "reset".
+# [theme.custom]
+# panel_bg = "reset"
+# accent = "#d97757"
+
+[ssh]
+# Seconds a ControlMaster connection lingers after its last use.
+# control_persist = 600
+
+# Reconnect automatically when a master connection drops, with backoff.
+# reconnect = true
+
+# Seconds between `ssh -O check` health probes.
+# health_interval = 15
+
+# Offer to add `ControlMaster auto` to ~/.ssh/config so Fresh's own ssh:// links
+# reuse the same connection and editor panes open instantly too.
+# suggest_control_master = true
+
+[browse]
+# Command run ON the host for a browser pane. It receives --client-id so sshw can
+# follow it via `ya sub`. Set per host below to override.
+# command = "yazi"
+
+# Events sshw subscribes to. `cd` drives the workspace path, `hover` drives
+# open-in-editor on the highlighted entry rather than the directory.
+# events = ["cd", "hover"]
+
+[editor]
+# Command run LOCALLY for an editor pane. sshw appends an ssh:// target.
+# command = "fresh"
+
+# Reuse one Fresh daemon per host (`fresh --cmd daemon open-file <host> ...`)
+# instead of spawning a new editor pane for every handoff.
+# reuse_daemon = true
+
+# Extra args always passed to the editor.
+# args = ["--no-upgrade-check"]
+
+# What prefix+e targets: "hover" opens the highlighted entry (falling back to the
+# directory when nothing is hovered), "cwd" always opens the directory.
+# open_target = "hover"
+
+# Per-host overrides. The host list itself comes from ~/.ssh/config; these tables
+# only add to it. A [hosts.<alias>] block may also declare a host that does not
+# appear in ~/.ssh/config at all.
+# [hosts.prod]
+# default_dir = "~/srv/api"     # where a new workspace's browser pane starts
+# color = "#cc2f1f"             # sidebar accent, so prod never looks like staging
+# autoconnect = false
+# browse = "lf"                 # this box has no yazi
+# editor = "fresh"
+
+[keys]
+# Prefix key to enter prefix mode. Same default as Herdr, so muscle memory carries.
+# prefix = "ctrl+b"
+
+# --- sshw-specific actions ---
+# open_in_editor = "prefix+e"        # hand Yazi's current path to Fresh
+# new_browser_pane = "prefix+y"      # yazi on the host
+# new_remote_shell = "prefix+enter"  # shell on the host
+# new_local_shell = "prefix+shift+enter"
+# sync_browser_to_editor = ""        # opposite direction: `ya emit-to <id> cd <path>`
+# reconnect_host = "prefix+shift+r"
+# copy_remote_path = ""
+
+# --- workspace / tab / pane, matching Herdr's defaults ---
+# help = "prefix+?"
+# detach = "prefix+q"
+# workspace_picker = "prefix+w"
+# new_workspace = "prefix+shift+n"
+# rename_workspace = "prefix+shift+w"
+# close_workspace = "prefix+shift+d"
+# new_tab = "prefix+c"
+# rename_tab = "prefix+shift+t"
+# previous_tab = "prefix+p"
+# next_tab = "prefix+n"
+# switch_tab = "prefix+1..9"
+# close_tab = "prefix+shift+x"
+# focus_pane_left = "prefix+h"
+# focus_pane_down = "prefix+j"
+# focus_pane_up = "prefix+k"
+# focus_pane_right = "prefix+l"
+# cycle_pane_next = "prefix+tab"
+# split_vertical = "prefix+v"
+# split_horizontal = "prefix+minus"
+# close_pane = "prefix+x"
+# zoom = "prefix+z"
+# resize_mode = "prefix+r"
+# toggle_sidebar = "prefix+b"
+
+# Custom commands, same syntax as Herdr.
+# type = "shell" runs detached; "pane" opens a temporary pane; "popup" opens a
+# session-modal terminal. A [[keys.command]] with host = true runs on the focused
+# workspace's host instead of locally.
+# [[keys.command]]
+# key = "prefix+alt+g"
+# type = "popup"
+# command = "lazygit"
+# host = true
+# width = "80%"
+# height = "80%"
+
+[ui]
+# sidebar_width = 26
+# sidebar_min_width = 18
+# sidebar_max_width = 36
+# sidebar_start_collapsed = false
+# sidebar_collapsed_mode = "compact"    # "compact" | "hidden"
+# mobile_width_threshold = 64
+# mouse_capture = true
+# copy_on_select = true
+# pane_borders = true
+# pane_gaps = true
+# pane_scrollbars = true
+# confirm_close = true
+# hide_tab_bar_when_single_tab = false
+# tab_bar_position = "top"
+# accent = "cyan"
+
+# Show the live remote path from `ya sub` in each host's sidebar row.
+# show_remote_path = true
+
+# Show round-trip latency per connected host.
+# show_latency = true
+
+# Sidebar host rows. Built-ins: state_icon, state_text, host, alias, hostname,
+# user, remote_path, latency, pane_count.
+# [ui.sidebar.hosts]
+# row_gap = 0
+# rows = [["state_icon", "alias"], ["remote_path", "latency"]]
+
+# Sidebar pane rows. Built-ins: state_icon, kind, pane, tab, host,
+# terminal_title, terminal_title_stripped.
+# [ui.sidebar.panes]
+# row_gap = 0
+# rows = [["state_icon", "kind", "tab"], ["terminal_title_stripped"]]
+
+[ui.toast]
+# off = disable pop-ups, sshw = in-app toasts, terminal = desktop notification
+# mode = "sshw"
