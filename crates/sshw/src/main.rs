@@ -1,9 +1,11 @@
 //! `sshw` — a terminal workspace manager where every workspace is an SSH host.
 
 mod app;
+mod client;
 mod config;
 mod keys;
 mod runtime;
+mod server;
 mod ui;
 
 use std::io::{self, Write};
@@ -19,7 +21,6 @@ use crossterm::{ExecutableCommand, cursor};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::app::App;
 use crate::config::Config;
 
 const DEFAULT_CONFIG: &str = include_str!("../default-config.toml");
@@ -38,6 +39,10 @@ struct Cli {
     /// Print the annotated default configuration and exit.
     #[arg(long)]
     default_config: bool,
+
+    /// Use (or create) a named session, so several can run side by side.
+    #[arg(long, short, default_value = "default", global = true)]
+    session: String,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -63,6 +68,21 @@ enum Command {
         /// Host alias.
         host: String,
     },
+    /// Run the background server. Normally started for you.
+    Server {
+        /// Open this host before any client attaches.
+        #[arg(long)]
+        open: Option<String>,
+        /// Stop the running server for this session instead of starting one.
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Manage background sessions.
+    Sessions {
+        /// Stop this session's server and everything it owns.
+        #[arg(long)]
+        kill: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -77,7 +97,15 @@ fn main() -> Result<()> {
         Some(Command::Hosts) => cmd_hosts(),
         Some(Command::Explain { host, path }) => cmd_explain(&host, &path),
         Some(Command::Probe { host }) => cmd_probe(&host),
-        None => run_tui(cli.host),
+        Some(Command::Server { open, stop }) => {
+            if stop {
+                server::stop(&cli.session)
+            } else {
+                cmd_server(&cli.session, open.as_deref())
+            }
+        }
+        Some(Command::Sessions { kill }) => cmd_sessions(kill.as_deref()),
+        None => attach(&cli.session, cli.host),
     }
 }
 
@@ -163,22 +191,66 @@ fn cmd_explain(host: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_tui(open: Option<String>) -> Result<()> {
+fn cmd_server(session: &str, open: Option<&str>) -> Result<()> {
     let cfg = Config::load()?;
-    let mut app = App::new(cfg);
-
+    let mut server = server::Server::bind(session, cfg)?;
     if let Some(host) = open {
-        if app.hosts.iter().any(|h| h.alias == host) {
-            app.open_host(&host);
-        } else {
-            anyhow::bail!("no Host block named {host:?} in ~/.ssh/config (try `sshw hosts`)");
-        }
+        server.preopen(host);
+    }
+    server.run()
+}
+
+fn cmd_sessions(kill: Option<&str>) -> Result<()> {
+    if let Some(name) = kill {
+        server::stop(name)?;
+        println!("stopped {name}");
+        return Ok(());
+    }
+    let sessions = server::list();
+    if sessions.is_empty() {
+        println!("No sessions running. `sshw` starts one.");
+        return Ok(());
+    }
+    for name in sessions {
+        println!("{name}");
+    }
+    Ok(())
+}
+
+/// Attach to `session`, starting its server first if nothing is listening.
+///
+/// This is what `sshw` with no arguments does, and it is the same path whether
+/// the session is new or has been running for a week — which is the point.
+fn attach(session: &str, open: Option<String>) -> Result<()> {
+    let cfg = Config::load()?;
+
+    if let Some(host) = open.as_deref()
+        && !sshw_ssh::hosts().iter().any(|h| h.alias == host)
+    {
+        anyhow::bail!("no Host block named {host:?} in ~/.ssh/config (try `sshw hosts`)");
+    }
+
+    let socket = server::socket_path(session);
+    let fresh = !server::is_running(&socket);
+    if fresh {
+        server::spawn_detached(session, open.as_deref())?;
+    }
+
+    let mut client = client::Client::connect(&socket, cfg)?;
+    // An already-running server has never heard of this host.
+    if !fresh && let Some(host) = open {
+        client.act_open(&host);
     }
 
     let mut terminal = setup()?;
-    let result = event_loop(&mut terminal, &mut app);
+    let result = client_loop(&mut terminal, &mut client);
     restore(&mut terminal)?;
-    app.runtime.shutdown();
+
+    if let Some(reason) = client.server_gone.clone() {
+        println!("{reason}");
+    } else {
+        println!("detached — `sshw` reattaches, `sshw sessions --kill {session}` stops it");
+    }
     result
 }
 
@@ -200,33 +272,28 @@ fn restore(terminal: &mut Term) -> Result<()> {
     Ok(())
 }
 
-fn event_loop(terminal: &mut Term, app: &mut App) -> Result<()> {
-    // Panes are asynchronous: a remote shell paints whenever the network says
-    // so, not when a key is pressed. So the loop polls on a short timeout and
-    // redraws only when the total output generation moved, which keeps an idle
-    // sshw at essentially zero CPU while staying responsive under load.
-    let mut last_generation = u64::MAX;
+fn client_loop(terminal: &mut Term, client: &mut client::Client) -> Result<()> {
+    // Nothing here is on a timer except the periodic redraw: pane output
+    // arrives on the socket, and keystrokes arrive from the terminal, so an
+    // idle sshw costs a poll per 16ms and nothing else.
     let mut last_draw = Instant::now();
     let mut dirty = true;
 
     loop {
-        app.tick()?;
-        app.start_pending_panes();
-
-        let generation = app.runtime.generation();
-        if generation != last_generation {
-            last_generation = generation;
+        if client.poll() {
             dirty = true;
         }
-        // A periodic redraw keeps time-dependent chrome honest: toasts expire,
-        // and a host stuck in Connecting must not look frozen.
+        client.expire_toasts();
+
         if last_draw.elapsed() > Duration::from_millis(400) {
             dirty = true;
         }
 
         if dirty {
-            terminal.draw(|f| ui::draw(f, app))?;
-            app.sync_sizes();
+            terminal.draw(|f| ui::draw(f, client))?;
+            // Geometry is known only after drawing, and the server needs it to
+            // size the ptys — so this follows the draw rather than preceding it.
+            client.sync();
             last_draw = Instant::now();
             dirty = false;
         }
@@ -234,21 +301,19 @@ fn event_loop(terminal: &mut Term, app: &mut App) -> Result<()> {
         if event::poll(Duration::from_millis(16))? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    app.on_key(key);
+                    client.on_key(key);
                     dirty = true;
                 }
                 Event::Resize(_, _) => dirty = true,
                 Event::Paste(text) => {
-                    if let Some(id) = app.focused_pane() {
-                        app.runtime.write_input(id, text.as_bytes());
-                    }
+                    client.send_input(text.as_bytes());
                     dirty = true;
                 }
                 _ => {}
             }
         }
 
-        if app.quit {
+        if client.quit {
             return Ok(());
         }
     }

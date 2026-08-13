@@ -48,6 +48,19 @@ not a round trip.
 One `ControlMaster` connection per host carries all of it, so you authenticate
 once and every later pane, probe, and subscription starts instantly.
 
+### Why detaching is safe
+
+A background server owns every pty and every connection. The client owns only
+pixels: a mirror of the session and one VT parser per pane, fed by the server's
+raw byte stream. Nothing the panes depend on lives in the thing you close, so
+closing it costs nothing.
+
+Pane output crosses the socket as **raw bytes**, tapped before the server's own
+parser — re-encoding a parsed grid would lose exactly the sequences Yazi and
+Fresh rely on: alternate screen, mouse modes, bracketed paste. On attach the
+server replays each pane's current screen, which is why reattaching shows a
+populated terminal rather than a blank one waiting for a keystroke.
+
 ## Status
 
 **Usable.** The loop above works end to end: open a host, browse it with Yazi,
@@ -59,10 +72,14 @@ the background, remote shells, Yazi panes on the host, local Fresh panes on
 `ssh://` targets, the live handoff, tabs, recursive splits, zoom, a host picker,
 and a sidebar showing connection state and the live remote path.
 
-Not yet: the background server, so detaching and reattaching is not possible and
-quitting closes the panes. Sessions are not persisted across restarts. Mouse
-support, theming, and rebindable keys are stubs — `[theme]` and `[[keys.command]]`
-in the example config are not read yet.
+`prefix+q` detaches rather than quitting: the panes keep running in a background
+server, and `sshw` brings them back with every terminal repainted from replay.
+Close the laptop lid, lose the wifi, kill the terminal — the remote shells, the
+Yazi and the editor are all still there.
+
+Not yet: sessions are not persisted across a *server* restart, so a reboot loses
+them. Mouse support, theming, and rebindable keys are stubs — `[theme]` and
+`[[keys.command]]` in the example config are not read yet.
 
 See `docs/cli-contracts.md` for the verified behaviour of the tools this builds
 on — including the one that bites: Fresh's advertised `user@host:path` syntax
@@ -71,8 +88,11 @@ silently opens a *local* file, so `sshw` only ever emits the `ssh://` form.
 ## Use
 
 ```sh
-sshw                      # pick a host with prefix+w
+sshw                      # attach, starting a server if none is running
 sshw prod                 # open a host straight away
+sshw --session work prod  # a second, independent session
+sshw sessions             # what is running in the background
+sshw sessions --kill work # stop a session and everything it owns
 sshw hosts                # what sshw found in ~/.ssh/config
 sshw probe prod           # is it reachable, and does it have yazi?
 sshw explain prod ~/srv   # the exact commands, without running them
@@ -89,6 +109,7 @@ sshw explain prod ~/srv   # the exact commands, without running them
 | `prefix+h j k l` | focus pane |
 | `prefix+z` / `prefix+x` | zoom / close pane |
 | `prefix+c` / `n` / `p` | new tab / next / previous |
+| `prefix+q` | **detach** — panes keep running, `sshw` reattaches |
 | `prefix+?` | everything else |
 
 The prefix is `ctrl+b`, as in Herdr and tmux. Press it twice to send a literal
@@ -158,7 +179,7 @@ on any machine.
 
 | Crate | What it does |
 | --- | --- |
-| `sshw` | binary: CLI, background server, client TUI |
+| `sshw` | binary: CLI, background server, attaching client |
 | `sshw-proto` | wire protocol, session model, recursive pane-tree layout |
 | `sshw-term` | PTY spawning, VT parsing, the ratatui terminal widget |
 | `sshw-ssh` | `~/.ssh/config`, ControlMaster lifecycle, Yazi event subscription |

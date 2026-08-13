@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use sshw_proto::{ConnState, PaneKind, Rect as ProtoRect};
 use sshw_term::TerminalView;
 
-use crate::app::{App, Level, Mode};
+use crate::client::{Client, Level, Mode};
 
 const ACCENT: Color = Color::Rgb(217, 119, 87);
 const DIM: Color = Color::Rgb(120, 118, 112);
@@ -17,7 +17,7 @@ const OK: Color = Color::Rgb(92, 123, 53);
 const WARN: Color = Color::Rgb(168, 98, 22);
 const ERR: Color = Color::Rgb(204, 47, 31);
 
-pub fn draw(f: &mut Frame, app: &mut App) {
+pub fn draw(f: &mut Frame, app: &mut Client) {
     let area = f.area();
 
     let (sidebar, main) = if app.session.sidebar_visible && area.width > 50 {
@@ -58,7 +58,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
+fn draw_sidebar(f: &mut Frame, app: &Client, area: Rect) {
     let block = Block::default()
         .borders(Borders::RIGHT)
         .border_style(Style::default().fg(DIM));
@@ -95,10 +95,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
         // The live remote path, straight from `ya sub` — the thing that makes
         // the sidebar tell you where you are without switching to the pane.
         if app.cfg.ui.show_remote_path
-            && let Some(conn) = app.runtime.host(&ws.host_alias)
-            && let Some(tab) = ws.active_tab()
-            && let Some(client) = tab.panes.iter().find_map(|p| p.kind.client_id())
-            && let Some(cwd) = conn.cwd_of(client)
+            && let Some(cwd) = app.remote_path(ws, false)
         {
             lines.push(Line::from(Span::styled(
                 format!(
@@ -140,9 +137,8 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
                 PaneKind::LocalShell => "local",
             };
             let title = app
-                .runtime
-                .pane(pane.id)
-                .and_then(|s| s.term().label().map(str::to_string))
+                .term(pane.id)
+                .and_then(|t| t.label().map(str::to_string))
                 .unwrap_or_default();
             lines.push(Line::from(vec![
                 Span::raw(if focused { " ▸ " } else { "   " }),
@@ -169,7 +165,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
+fn draw_tabs(f: &mut Frame, app: &Client, area: Rect) {
     let Some(ws) = app.session.active_workspace() else {
         f.render_widget(
             Paragraph::new(Span::styled(
@@ -196,7 +192,7 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_panes(f: &mut Frame, app: &mut Client, area: Rect) {
     app.pane_rects.clear();
 
     let Some(ws) = app.session.active_workspace() else {
@@ -308,9 +304,8 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             continue;
         }
 
-        if let Some(pty) = app.runtime.pane(id) {
-            let term = pty.term();
-            let view = TerminalView::new(&term).focused(is_focused);
+        if let Some(term) = app.term(id) {
+            let view = TerminalView::new(term).focused(is_focused);
             f.render_widget(view, inner);
             if is_focused && let Some(pos) = view.cursor_position(inner) {
                 f.set_cursor_position(pos);
@@ -324,7 +319,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+fn draw_status(f: &mut Frame, app: &Client, area: Rect) {
     let mut spans = Vec::new();
 
     if app.mode == Mode::Prefix {
@@ -346,11 +341,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             ));
         }
         // The live Yazi path doubles as a preview of what prefix+e would open.
-        if let Some(conn) = app.runtime.host(&ws.host_alias)
-            && let Some(tab) = ws.active_tab()
-            && let Some(client) = tab.panes.iter().find_map(|p| p.kind.client_id())
-            && let Some(target) = conn.target_of(client)
-        {
+        if let Some(target) = app.remote_path(ws, true) {
             spans.push(Span::styled(
                 format!("{} ", shorten(target, area.width as usize / 2)),
                 Style::default().fg(DIM),
@@ -362,7 +353,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_toasts(f: &mut Frame, app: &App, area: Rect) {
+fn draw_toasts(f: &mut Frame, app: &Client, area: Rect) {
     if app.toasts.is_empty() {
         return;
     }
@@ -403,7 +394,7 @@ fn draw_toasts(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_picker(f: &mut Frame, app: &App, area: Rect, selected: usize, filter: &str) {
+fn draw_picker(f: &mut Frame, app: &Client, area: Rect, selected: usize, filter: &str) {
     let hosts = app.filtered_hosts(filter);
     let width = 50.min(area.width.saturating_sub(4));
     let height = (hosts.len() as u16 + 4)

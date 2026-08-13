@@ -21,6 +21,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -176,6 +177,28 @@ impl std::fmt::Debug for PtySession {
 impl PtySession {
     /// Spawn `command` on a new pty of `size`, retaining `scrollback_len` lines.
     pub fn spawn(command: PtyCommand, size: PtySize, scrollback_len: usize) -> Result<Self> {
+        Self::spawn_tapped(command, size, scrollback_len, None)
+    }
+
+    /// Like [`PtySession::spawn`], but also copies every byte the child writes
+    /// to `tap` before it reaches the parser.
+    ///
+    /// This exists for the client/server split. The server owns the pty but
+    /// does not draw; the client draws but has no pty. Re-encoding the parsed
+    /// grid back into escape sequences would lose exactly the things Yazi and
+    /// Fresh depend on — alternate screen, mouse modes, bracketed paste — so
+    /// the raw stream is what crosses the socket. The server keeps parsing too,
+    /// because pane titles and the `sshw-open:` handoff are read from the grid.
+    ///
+    /// The tap is unbounded on purpose: dropping output silently corrupts a
+    /// terminal, and a receiver that has gone away is detected by send failing,
+    /// not by backpressure. A send error simply stops tapping.
+    pub fn spawn_tapped(
+        command: PtyCommand,
+        size: PtySize,
+        scrollback_len: usize,
+        tap: Option<Sender<Vec<u8>>>,
+    ) -> Result<Self> {
         let program = command.program().to_string_lossy().into_owned();
         let pair = native_pty_system()
             .openpty(size)
@@ -205,6 +228,7 @@ impl PtySession {
             let term = Arc::clone(&term);
             let generation = Arc::clone(&generation);
             let finished = Arc::clone(&finished);
+            let mut tap = tap;
             std::thread::Builder::new()
                 .name(format!("sshw-pty-{program}"))
                 .spawn(move || {
@@ -213,6 +237,14 @@ impl PtySession {
                         match reader.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
+                                // Tap first: a client that has fallen behind
+                                // must still receive bytes in the order the
+                                // child produced them.
+                                if let Some(sink) = tap.as_ref()
+                                    && sink.send(buf[..n].to_vec()).is_err()
+                                {
+                                    tap = None;
+                                }
                                 lock(&term).process(&buf[..n]);
                                 // Release: everything written to the parser
                                 // above must be visible to a UI thread that

@@ -4,31 +4,14 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{KeyEvent, KeyModifiers};
 use sshw_proto::{
     ConnState, Dir, Direction, PaneId, PaneKind, PaneState, Rect as ProtoRect, RemoteUrl, Session,
 };
-use sshw_ssh::SshHost;
 use sshw_term::PtySize;
 
 use crate::config::{Config, OpenTarget};
-use crate::keys::{self, Action};
+use crate::keys::Action;
 use crate::runtime::{Commands, Runtime, RuntimeEvent};
-
-/// What the next keypress means.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    /// Keys go to the focused pane. The normal state.
-    Terminal,
-    /// The prefix was pressed; the next key is an sshw action.
-    Prefix,
-    /// Choosing a host to open.
-    HostPicker {
-        selected: usize,
-        filter: String,
-    },
-    Help,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -47,10 +30,8 @@ pub struct Toast {
 pub struct App {
     pub session: Session,
     pub runtime: Runtime,
-    pub hosts: Vec<SshHost>,
     pub cfg: Config,
     pub commands: Commands,
-    pub mode: Mode,
     pub toasts: Vec<Toast>,
     pub quit: bool,
     /// Where each pane was last drawn, so input and resize can find it.
@@ -58,7 +39,8 @@ pub struct App {
     /// The open request each browser pane is currently signalling, so one
     /// press of `o` opens one editor rather than one per frame.
     open_requests: HashMap<PaneId, String>,
-    prefix: (KeyModifiers, crossterm::event::KeyCode),
+    /// Fingerprint of the last session structure broadcast to clients.
+    pub last_published: u64,
     /// Client ids handed to Yazi panes. Unique per pane, which is what lets
     /// `ya sub` tell two browsers on the same host apart.
     next_client_id: u64,
@@ -66,8 +48,6 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config) -> Self {
-        let prefix = keys::parse_key(&cfg.keys.prefix)
-            .unwrap_or((KeyModifiers::CONTROL, crossterm::event::KeyCode::Char('b')));
         let commands = cfg.commands();
         let mut session = Session::new();
         session.sidebar_width = cfg.ui.sidebar_width;
@@ -75,15 +55,13 @@ impl App {
         Self {
             session,
             runtime: Runtime::new(),
-            hosts: sshw_ssh::hosts(),
             cfg,
             commands,
-            mode: Mode::Terminal,
             toasts: Vec::new(),
             quit: false,
             pane_rects: HashMap::new(),
             open_requests: HashMap::new(),
-            prefix,
+            last_published: 0,
             // Random-ish but stable within a run; `ya` only needs uniqueness.
             next_client_id: std::process::id() as u64 * 1000,
         }
@@ -258,103 +236,10 @@ impl App {
         }
     }
 
-    /// Push the drawn geometry back into the ptys.
-    pub fn sync_sizes(&mut self) {
-        for (id, rect) in &self.pane_rects {
-            self.runtime.resize(*id, rect.height, rect.width);
-        }
-    }
-
     // ---- input -----------------------------------------------------------
-
-    pub fn on_key(&mut self, event: KeyEvent) {
-        match self.mode.clone() {
-            Mode::Help => {
-                self.mode = Mode::Terminal;
-            }
-            Mode::HostPicker { selected, filter } => self.picker_key(event, selected, filter),
-            Mode::Prefix => {
-                self.mode = Mode::Terminal;
-                if keys::is_prefix(&event, self.prefix) {
-                    // Prefix twice sends it through, so Ctrl-B still works in
-                    // whatever is running inside the pane.
-                    self.send_to_focused(&keys::encode(&event, self.application_cursor()));
-                    return;
-                }
-                if let Some(action) = keys::resolve(&event) {
-                    self.act(action);
-                }
-            }
-            Mode::Terminal => {
-                if keys::is_prefix(&event, self.prefix) {
-                    self.mode = Mode::Prefix;
-                    return;
-                }
-                let bytes = keys::encode(&event, self.application_cursor());
-                if !bytes.is_empty() {
-                    self.send_to_focused(&bytes);
-                }
-            }
-        }
-    }
-
-    fn picker_key(&mut self, event: KeyEvent, mut selected: usize, mut filter: String) {
-        use crossterm::event::KeyCode;
-        let matches = self.filtered_hosts(&filter);
-        match event.code {
-            KeyCode::Esc => {
-                self.mode = Mode::Terminal;
-                return;
-            }
-            KeyCode::Enter => {
-                if let Some(host) = matches.get(selected).cloned() {
-                    self.mode = Mode::Terminal;
-                    self.open_host(&host);
-                    self.start_pending_panes();
-                } else {
-                    self.mode = Mode::Terminal;
-                }
-                return;
-            }
-            KeyCode::Up => selected = selected.saturating_sub(1),
-            KeyCode::Down => selected = (selected + 1).min(matches.len().saturating_sub(1)),
-            KeyCode::Backspace => {
-                filter.pop();
-                selected = 0;
-            }
-            KeyCode::Char(c) => {
-                filter.push(c);
-                selected = 0;
-            }
-            _ => {}
-        }
-        self.mode = Mode::HostPicker { selected, filter };
-    }
-
-    pub fn filtered_hosts(&self, filter: &str) -> Vec<String> {
-        let needle = filter.to_ascii_lowercase();
-        self.hosts
-            .iter()
-            .map(|h| h.alias.clone())
-            .filter(|a| needle.is_empty() || a.to_ascii_lowercase().contains(&needle))
-            .collect()
-    }
-
-    fn application_cursor(&self) -> bool {
-        self.focused_pane()
-            .and_then(|id| self.runtime.pane(id))
-            .map(|s| s.term().application_cursor())
-            .unwrap_or(false)
-    }
 
     pub fn focused_pane(&self) -> Option<PaneId> {
         self.session.active_tab().and_then(|t| t.focused)
-    }
-
-    fn send_to_focused(&self, bytes: &[u8]) {
-        if let Some(id) = self.focused_pane() {
-            self.runtime.write_input(id, bytes);
-        }
     }
 
     // ---- actions ---------------------------------------------------------
@@ -362,16 +247,10 @@ impl App {
     pub fn act(&mut self, action: Action) {
         match action {
             Action::Quit => self.quit = true,
-            Action::Help => self.mode = Mode::Help,
-            Action::HostPicker => {
-                self.mode = Mode::HostPicker {
-                    selected: 0,
-                    filter: String::new(),
-                }
-            }
-            Action::ToggleSidebar => {
-                self.session.sidebar_visible = !self.session.sidebar_visible;
-            }
+            // Purely client-side: which overlay is open, and whether the
+            // sidebar is drawn, are properties of a view, not of the session.
+            // They never reach the server.
+            Action::Help | Action::HostPicker | Action::ToggleSidebar => {}
             Action::CloseWorkspace => {
                 if let Some(ws) = self.session.active_workspace() {
                     let id = ws.id;
@@ -463,6 +342,109 @@ impl App {
                     self.toast(Level::Info, format!("reconnecting to {host}…"));
                 }
             }
+        }
+    }
+
+    /// Fill in anything a client could not know when it asked for a pane.
+    ///
+    /// A browser pane needs a globally unique `--client-id`, and the server is
+    /// the only side that can choose one: it is the process running `ya sub`,
+    /// so it must be the process that decides which id it is listening for. A
+    /// client asks for `client_id: 0` and gets a real one here.
+    pub fn resolve_kind(&self, kind: PaneKind) -> PaneKind {
+        match kind {
+            PaneKind::Browser { client_id: 0 } => PaneKind::Browser {
+                client_id: self.next_client_id,
+            },
+            other => other,
+        }
+    }
+
+    /// Split and report the new pane, for callers that must answer a request.
+    pub fn split_for(&mut self, dir: Dir, kind: PaneKind) -> Option<PaneId> {
+        if matches!(kind, PaneKind::Browser { .. }) {
+            self.next_client_id += 1;
+        }
+        if self.session.active_workspace().is_none() {
+            self.toast(Level::Warn, "no workspace — open a host first");
+            return None;
+        }
+        let id = self.session.split_focused(dir, kind)?;
+        self.start_pending_panes();
+        Some(id)
+    }
+
+    /// Focus geometrically within an area the caller measured.
+    ///
+    /// Only the client knows how big its terminal is, so the area arrives with
+    /// the request rather than being guessed here.
+    pub fn focus_in(&mut self, area: ProtoRect, dir: Direction) {
+        let Some(tab_id) = self.session.active_tab().map(|t| t.id) else {
+            return;
+        };
+        if let Some(ws) = self.session.active_workspace_mut()
+            && let Some(tab) = ws.tab_mut(tab_id)
+        {
+            tab.focus_dir(area, dir);
+        }
+    }
+
+    /// The handoff for a named browser pane, rather than whatever has focus.
+    pub fn handoff(&mut self, pane: PaneId, hovered: bool) {
+        let Some((ws_id, _)) = self.session.locate(pane) else {
+            return;
+        };
+        let Some(ws) = self.session.workspace(ws_id) else {
+            return;
+        };
+        let host = ws.host_alias.clone();
+        let home = ws.remote_home.clone();
+        let Some(client_id) = ws
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.iter())
+            .find(|p| p.id == pane)
+            .and_then(|p| p.kind.client_id())
+        else {
+            self.toast(Level::Warn, "that pane is not a Yazi pane");
+            return;
+        };
+        let Some(conn) = self.runtime.host(&host) else {
+            self.toast(Level::Warn, format!("{host} is not connected"));
+            return;
+        };
+        let path = if hovered {
+            conn.target_of(client_id).map(str::to_string)
+        } else {
+            conn.cwd_of(client_id).map(str::to_string)
+        };
+        let Some(path) = path else {
+            self.toast(
+                Level::Warn,
+                "Yazi has not reported a path yet — move the cursor once",
+            );
+            return;
+        };
+        self.open_path(&host, home.as_deref(), &path);
+    }
+
+    /// Point a browser pane at a path — the handoff run backwards.
+    pub fn point_browser_at(&mut self, pane: PaneId, path: &str) {
+        let Some((ws_id, _)) = self.session.locate(pane) else {
+            return;
+        };
+        let Some(ws) = self.session.workspace(ws_id) else {
+            return;
+        };
+        let host = ws.host_alias.clone();
+        let Some(client_id) = self.session.pane(pane).and_then(|p| p.kind.client_id()) else {
+            return;
+        };
+        let Some(ya) = self.runtime.caps(&host).and_then(|c| c.ya.clone()) else {
+            return;
+        };
+        if let Err(err) = sshw_ssh::events::emit_cd(&host, &ya, client_id, path) {
+            self.toast(Level::Error, format!("could not move Yazi: {err:#}"));
         }
     }
 
@@ -692,16 +674,6 @@ mod tests {
         a.open_host("prod");
         a.open_host("prod");
         assert_eq!(a.session.workspaces.len(), 1);
-    }
-
-    #[test]
-    fn prefix_then_prefix_forwards_the_key_instead_of_acting() {
-        let mut a = app();
-        a.mode = Mode::Prefix;
-        let ev = KeyEvent::new(crossterm::event::KeyCode::Char('b'), KeyModifiers::CONTROL);
-        a.on_key(ev);
-        assert_eq!(a.mode, Mode::Terminal);
-        assert!(!a.quit);
     }
 
     #[test]

@@ -1501,6 +1501,7 @@ dependencies = [
  "clap",
  "crossterm",
  "directories",
+ "libc",
  "ratatui",
  "rustc-hash",
  "serde",

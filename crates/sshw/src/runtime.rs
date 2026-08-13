@@ -80,6 +80,9 @@ impl HostConn {
 pub struct Runtime {
     hosts: HashMap<String, HostConn>,
     panes: HashMap<PaneId, PtySession>,
+    /// Raw output per pane, tapped before the parser. This is what crosses the
+    /// socket to attached clients; see [`PtySession::spawn_tapped`].
+    taps: HashMap<PaneId, Receiver<Vec<u8>>>,
     channel: Option<(Sender<RuntimeEvent>, Receiver<RuntimeEvent>)>,
 }
 
@@ -88,6 +91,7 @@ impl Runtime {
         Self {
             hosts: HashMap::new(),
             panes: HashMap::new(),
+            taps: HashMap::new(),
             channel: Some(channel()),
         }
     }
@@ -219,9 +223,11 @@ impl Runtime {
         // Programs that ask "am I in a terminal that can do colour?" get the
         // same answer sshw itself got, so a pane looks like the outer terminal.
         cmd = cmd.env("TERM", "xterm-256color");
-        let session = PtySession::spawn(cmd, size, 10_000)
+        let (tap, output) = channel();
+        let session = PtySession::spawn_tapped(cmd, size, 10_000, Some(tap))
             .with_context(|| format!("starting {}", argv.join(" ")))?;
         self.panes.insert(id, session);
+        self.taps.insert(id, output);
         Ok(())
     }
 
@@ -298,6 +304,44 @@ impl Runtime {
         if let Some(session) = self.panes.remove(&id) {
             let _ = session.kill();
         }
+        self.taps.remove(&id);
+    }
+
+    /// Everything the panes have written since the last call.
+    ///
+    /// Chunks are concatenated per pane so a burst becomes one socket frame
+    /// rather than hundreds; order within a pane is preserved, which is the
+    /// only ordering a terminal stream cares about.
+    pub fn drain_output(&mut self) -> Vec<(PaneId, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (id, rx) in &self.taps {
+            let mut buf = Vec::new();
+            while let Ok(chunk) = rx.try_recv() {
+                buf.extend_from_slice(&chunk);
+            }
+            if !buf.is_empty() {
+                out.push((*id, buf));
+            }
+        }
+        out
+    }
+
+    /// The bytes that reproduce a pane's current screen on a fresh terminal.
+    ///
+    /// This is what makes reattaching show a populated pane instead of a blank
+    /// one. `state_formatted` replays contents, colours, mouse mode and
+    /// bracketed paste, but not the alternate-screen switch — so that is
+    /// re-emitted by hand, otherwise a reattached client renders a full-screen
+    /// app like Yazi onto the normal screen and scrolls it away.
+    pub fn replay(&self, id: PaneId) -> Option<Vec<u8>> {
+        let session = self.panes.get(&id)?;
+        let term = session.term();
+        let mut out = Vec::new();
+        if term.alternate_screen() {
+            out.extend_from_slice(b"\x1b[?1049h");
+        }
+        out.extend(term.screen().state_formatted());
+        Some(out)
     }
 
     /// Panes whose process has exited, so the session can reflect it.
@@ -307,14 +351,6 @@ impl Runtime {
             .filter(|(_, s)| !s.is_alive())
             .map(|(id, _)| *id)
             .collect()
-    }
-
-    /// Total output generation across all panes.
-    ///
-    /// The render loop compares this against the last drawn value: cheaper than
-    /// asking each pane, and it only has to answer "did anything change".
-    pub fn generation(&self) -> u64 {
-        self.panes.values().map(|s| s.generation()).sum()
     }
 
     /// Stop everything. Called on quit so no ssh is orphaned.

@@ -194,6 +194,23 @@ pub enum Request {
         path: String,
     },
 
+    /// Make a tab current. Tab focus lives on the server because it decides
+    /// which panes exist; the client only ever asks.
+    SelectTab {
+        workspace: WorkspaceId,
+        tab: TabId,
+    },
+    CycleTab {
+        forward: bool,
+    },
+    /// Make a workspace current.
+    SelectWorkspace {
+        workspace: WorkspaceId,
+    },
+    CycleWorkspace {
+        forward: bool,
+    },
+
     /// Detach this client. The server and every pane keep running.
     Bye,
     /// Stop the server and everything it owns.
