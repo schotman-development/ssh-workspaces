@@ -62,13 +62,19 @@ Static binaries for `x86_64` and `aarch64` Linux are attached to every
 depend on nothing — no glibc, no runtime.
 
 ```sh
+# x86_64; swap in aarch64-unknown-linux-musl for ARM
 curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/latest/download/sshw-x86_64-unknown-linux-musl.tar.gz | tar xz
-./sshw
 ```
 
-> Releases before `v0.1.0` are plumbing only: the binary builds and runs but does
-> not do anything yet. Watch the releases page for `v0.1.0`, the first one worth
-> installing.
+> **Nothing is worth installing yet.** The only release so far is `v0.0.1`, a
+> prerelease that exists to prove the build and download path — the binary runs
+> and does nothing else. Because it is flagged as a prerelease, the `latest` URL
+> above does not resolve to it; that link starts working at `v0.1.0`, the first
+> real release. To fetch the stub anyway, name the tag explicitly:
+>
+> ```sh
+> curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/download/v0.0.1/sshw-v0.0.1-x86_64-unknown-linux-musl.tar.gz | tar xz
+> ```
 
 ## Build
 

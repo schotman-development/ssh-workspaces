@@ -61,14 +61,21 @@ jobs:
         id: package
         run: |
           VERSION="${{ inputs.tag || github.ref_name }}"
-          NAME="sshw-${VERSION}-${{ matrix.target }}"
-          mkdir -p "dist/$NAME"
-          cp target/${{ matrix.target }}/release/sshw "dist/$NAME/"
-          cp README.md LICENSE "dist/$NAME/"
-          cp crates/sshw/default-config.toml "dist/$NAME/config.example.toml"
-          tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"
-          sha256sum "dist/$NAME.tar.gz" | awk '{print $1"  '"$NAME"'.tar.gz"}' > "dist/$NAME.tar.gz.sha256"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          # The asset filename deliberately carries NO version, so that
+          # /releases/latest/download/sshw-<target>.tar.gz is a stable URL that
+          # never needs editing in the README. The version still travels with
+          # the payload, as the directory name inside the tarball.
+          ASSET="sshw-${{ matrix.target }}"
+          DIR="sshw-${VERSION}-${{ matrix.target }}"
+          mkdir -p "dist/$DIR"
+          cp target/${{ matrix.target }}/release/sshw "dist/$DIR/"
+          cp README.md LICENSE "dist/$DIR/"
+          cp crates/sshw/default-config.toml "dist/$DIR/config.example.toml"
+          tar -czf "dist/$ASSET.tar.gz" -C dist "$DIR"
+          # Checksum must name the asset as downloaded, so `sha256sum -c` works
+          # in the directory the user untars into.
+          ( cd dist && sha256sum "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256" )
+          echo "name=$ASSET" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
