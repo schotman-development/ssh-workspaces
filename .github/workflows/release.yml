@@ -50,6 +50,18 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # A tag that disagrees with Cargo.toml ships a binary whose --version
+      # lies about which release it is. Caught here rather than by a user.
+      - name: Tag must match the crate version
+        shell: bash
+        run: |
+          VERSION="${{ inputs.tag || github.ref_name }}"
+          CRATE=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$VERSION" != "v$CRATE" ]; then
+            echo "::error::tag $VERSION but Cargo.toml says $CRATE — bump the workspace version"
+            exit 1
+          fi
+
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
