@@ -55,14 +55,36 @@ once and every later pane, probe, and subscription starts instantly.
 including the one that bites: Fresh's advertised `user@host:path` syntax silently
 opens a *local* file, so `sshw` only ever emits the `ssh://` form.
 
-## Build
+## Install
 
-No C toolchain required. The workspace links with `rust-lld` against a
-self-contained musl sysroot and produces a single static binary.
+Static binaries for `x86_64` and `aarch64` Linux are attached to every
+[release](https://github.com/schotman-development/ssh-workspaces/releases). They
+depend on nothing — no glibc, no runtime.
 
 ```sh
-cargo build --release
+curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/latest/download/sshw-x86_64-unknown-linux-musl.tar.gz | tar xz
+./sshw
 ```
+
+> Releases before `v0.1.0` are plumbing only: the binary builds and runs but does
+> not do anything yet. Watch the releases page for `v0.1.0`, the first one worth
+> installing.
+
+## Build
+
+No C toolchain required, and none for cross-compiling either. The workspace links
+with the `rust-lld` that ships inside the Rust toolchain, against a self-contained
+musl sysroot, producing a single static binary per target.
+
+```sh
+cargo build --release                                   # x86_64, the default target
+cargo build --release --target aarch64-unknown-linux-musl
+cargo test --workspace
+```
+
+The SSH integration tests want a reachable host aliased `lo-test`. They skip
+themselves rather than fail when there isn't one, so a plain `cargo test` is green
+on any machine.
 
 ## Layout
 

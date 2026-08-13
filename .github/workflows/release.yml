@@ -1,0 +1,109 @@
+name: release
+
+# Cut a release by pushing a tag:  git tag v0.1.0 && git push origin v0.1.0
+# Or run it by hand from the Actions tab to rehearse without tagging.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and release (must already exist)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      # No cross toolchain and no C compiler are installed on purpose. Both
+      # targets link with the rust-lld that ships inside the toolchain, against
+      # a self-contained musl sysroot (see .cargo/config.toml). If this step
+      # ever needs `gcc-aarch64-linux-gnu`, something has regressed.
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify the binary is actually static
+        run: |
+          BIN=target/${{ matrix.target }}/release/sshw
+          file "$BIN"
+          # A dynamically linked artifact would defeat the whole distribution
+          # story, so fail loudly rather than shipping one.
+          file "$BIN" | grep -q "statically linked\|static-pie linked" \
+            || { echo "::error::$BIN is not statically linked"; exit 1; }
+
+      - name: Package
+        id: package
+        run: |
+          VERSION="${{ inputs.tag || github.ref_name }}"
+          NAME="sshw-${VERSION}-${{ matrix.target }}"
+          mkdir -p "dist/$NAME"
+          cp target/${{ matrix.target }}/release/sshw "dist/$NAME/"
+          cp README.md LICENSE "dist/$NAME/"
+          cp crates/sshw/default-config.toml "dist/$NAME/config.example.toml"
+          tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"
+          sha256sum "dist/$NAME.tar.gz" | awk '{print $1"  '"$NAME"'.tar.gz"}' > "dist/$NAME.tar.gz.sha256"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          retention-days: 7
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ inputs.tag || github.ref_name }}"
+          ls -la dist
+          # Create the release if the tag has no release yet, otherwise just
+          # replace the assets — makes re-running the job idempotent.
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            gh release create "$VERSION" dist/* \
+              --title "$VERSION" \
+              --generate-notes
+          fi
