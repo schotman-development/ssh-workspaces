@@ -55,6 +55,9 @@ pub struct App {
     pub quit: bool,
     /// Where each pane was last drawn, so input and resize can find it.
     pub pane_rects: HashMap<PaneId, ProtoRect>,
+    /// The open request each browser pane is currently signalling, so one
+    /// press of `o` opens one editor rather than one per frame.
+    open_requests: HashMap<PaneId, String>,
     prefix: (KeyModifiers, crossterm::event::KeyCode),
     /// Client ids handed to Yazi panes. Unique per pane, which is what lets
     /// `ya sub` tell two browsers on the same host apart.
@@ -79,6 +82,7 @@ impl App {
             toasts: Vec::new(),
             quit: false,
             pane_rects: HashMap::new(),
+            open_requests: HashMap::new(),
             prefix,
             // Random-ish but stable within a run; `ya` only needs uniqueness.
             next_client_id: std::process::id() as u64 * 1000,
@@ -127,10 +131,11 @@ impl App {
     pub fn drain_runtime(&mut self) {
         for event in self.runtime.poll() {
             match event {
-                RuntimeEvent::Connected { host, caps } => {
+                RuntimeEvent::Connected { host, caps, opener } => {
                     let has_yazi = caps.has_yazi();
                     let home = caps.home.clone();
-                    self.runtime.adopt(&host, *caps);
+                    let no_opener = opener.is_none();
+                    self.runtime.adopt(&host, *caps, opener);
                     let ids: Vec<_> = self
                         .session
                         .workspaces
@@ -149,6 +154,15 @@ impl App {
                         self.toast(
                             Level::Warn,
                             format!("{host} has no yazi/ya — browsing and prefix+e unavailable"),
+                        );
+                    }
+                    if no_opener {
+                        // Without the shim, `o` in Yazi runs the *host's*
+                        // $EDITOR — vim, in the pane. Say so rather than let
+                        // the user discover it by getting vim.
+                        self.toast(
+                            Level::Warn,
+                            format!("{host}: could not install the $EDITOR shim — use prefix+e"),
                         );
                     }
                     self.start_pending_panes();
@@ -553,23 +567,83 @@ impl App {
             return;
         };
 
-        // The one rule that must never bend: only the ssh:// form reaches Fresh.
-        let url = match RemoteUrl::resolve(&host, home.as_deref(), &path) {
+        self.open_path(&host, home.as_deref(), &path);
+    }
+
+    /// Open one remote path in the local editor.
+    ///
+    /// The single place an editor pane is created, so the `ssh://` guarantee
+    /// has one enforcement point no matter which route asked for it —
+    /// `prefix+e`, or `o` inside Yazi via the `$EDITOR` shim.
+    fn open_path(&mut self, host: &str, home: Option<&str>, path: &str) {
+        let url = match RemoteUrl::resolve(host, home, path) {
             Ok(url) => url,
             Err(err) => {
                 self.toast(Level::Error, format!("cannot open {path}: {err}"));
                 return;
             }
         };
-
         let shown = url.to_string();
         self.split(Dir::Vertical, PaneKind::Editor { target: url });
         self.toast(Level::Info, format!("editing {shown}"));
     }
 
+    /// Act on `$EDITOR` shim requests coming back through pane titles.
+    ///
+    /// This is what makes `o` in Yazi open *your* editor instead of the host's
+    /// vim. The shim sets the pane title to `sshw-open:<abs path>`; Yazi
+    /// overwrites it again a moment later, which is exactly what lets the same
+    /// file be opened twice in a row.
+    fn check_open_requests(&mut self) {
+        let mut requests: Vec<(PaneId, String, Option<String>, Option<String>)> = Vec::new();
+        for ws in &self.session.workspaces {
+            for tab in &ws.tabs {
+                for pane in &tab.panes {
+                    // Only panes we started with the shim installed can be
+                    // asking; any other pane's title is just a title.
+                    if pane.kind.client_id().is_none() {
+                        continue;
+                    }
+                    let title = self
+                        .runtime
+                        .pane(pane.id)
+                        .and_then(|pty| pty.term().title().map(str::to_string));
+                    let wanted = title
+                        .as_deref()
+                        .and_then(sshw_ssh::requested_path)
+                        .map(str::to_string);
+                    requests.push((
+                        pane.id,
+                        ws.host_alias.clone(),
+                        ws.remote_home.clone(),
+                        wanted,
+                    ));
+                }
+            }
+        }
+
+        for (pane_id, host, home, wanted) in requests {
+            match wanted {
+                Some(path) => {
+                    if self.open_requests.get(&pane_id) == Some(&path) {
+                        continue; // already handled this one
+                    }
+                    self.open_requests.insert(pane_id, path.clone());
+                    self.open_path(&host, home.as_deref(), &path);
+                }
+                // Title moved off the marker: arm the pane for the next request,
+                // including a repeat of the same path.
+                None => {
+                    self.open_requests.remove(&pane_id);
+                }
+            }
+        }
+    }
+
     pub fn tick(&mut self) -> Result<()> {
         self.drain_runtime();
         self.runtime.pump();
+        self.check_open_requests();
         self.reap();
         self.expire_toasts();
         Ok(())
@@ -606,7 +680,7 @@ mod tests {
         let mut a = app();
         a.session
             .open_workspace("prod", PaneKind::Browser { client_id: 42 });
-        a.runtime.adopt("prod", Default::default());
+        a.runtime.adopt("prod", Default::default(), None);
         a.act(Action::OpenInEditor);
         let last = a.toasts.last().unwrap();
         assert!(last.text.contains("not reported"), "{}", last.text);

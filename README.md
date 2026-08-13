@@ -82,7 +82,8 @@ sshw explain prod ~/srv   # the exact commands, without running them
 | --- | --- |
 | `prefix+w` | open a host |
 | `prefix+y` | Yazi pane, **on the host** |
-| `prefix+e` | open what Yazi is looking at in the editor |
+| `o` *(in Yazi)* | open the highlighted file or directory in your editor |
+| `prefix+e` | same, from anywhere in the tab |
 | `prefix+enter` | shell on the host |
 | `prefix+v` / `prefix+-` | split vertical / horizontal |
 | `prefix+h j k l` | focus pane |
@@ -92,6 +93,12 @@ sshw explain prod ~/srv   # the exact commands, without running them
 
 The prefix is `ctrl+b`, as in Herdr and tmux. Press it twice to send a literal
 `ctrl+b` to the pane.
+
+`o` is Yazi's own open key, and it would normally run the *host's* `$EDITOR` —
+vim, in the pane, editing the file locally to itself. sshw installs a shim at
+`~/.cache/sshw/open` on the host and points `$EDITOR` at it; the shim edits
+nothing, it just hands the path back so your editor opens it over `ssh://`.
+Delete the file and the host is as it was.
 
 ## Install
 

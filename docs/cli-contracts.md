@@ -118,6 +118,56 @@ open":
 $ ssh lo-test 'ya emit-to 987654321 cd /home/claude/repositories/aria'
 ```
 
+### Custom DDS kinds are refused
+
+The obvious way to let Yazi *ask* sshw to open something would be a custom
+message kind. It does not work — only the built-in kinds cross the bus:
+
+```console
+$ ya pub-to 555000111 sshw-open --str /home/claude/notes.md
+Cannot send message: Receiver `555000111` does not have the ability to
+receive `sshw-open` messages.
+```
+
+Same failure with `YAZI_ID` set and plain `ya pub`. So the open request has to
+travel some other way.
+
+### `$EDITOR` and the open request
+
+Pressing `o` in Yazi runs `$EDITOR`. Yazi is on the host, so that is the *host's*
+`$EDITOR` — vim, inside the pane, editing the file locally to itself. Exactly
+what sshw exists to avoid.
+
+sshw installs a shim at `$HOME/.cache/sshw/open` on the host and starts the
+browser pane with `env EDITOR=<shim> VISUAL=<shim> yazi …`. `env` rather than
+ssh's `SendEnv`, because that needs a matching `AcceptEnv` in the host's sshd
+config, which is not ours to change.
+
+The shim edits nothing. It writes the absolute path into the pane's terminal
+title and exits:
+
+```sh
+printf '\033]2;sshw-open:%s\007' "$path"
+```
+
+sshw already parses every byte those panes emit and already tracks their titles
+for pane labels, so this needs no second connection, no reverse tunnel, and no
+port. Verified to survive `ssh -tt` intact:
+
+```console
+$ ssh -tt lo-test -- '/tmp/shimtest.sh /home/claude/repositories/tui-notes'
+^[]2;sshw-open:/home/claude/repositories/tui-notes^G
+```
+
+The shim sleeps briefly before exiting: Yazi repaints and sets its own title
+again the moment it returns, and without the pause that is a race. That the
+title *does* get overwritten is what re-arms the pane, so the same file can be
+opened twice in a row.
+
+This also fixes directories, which `--cwd-file` and hover tracking handle but
+Yazi's own `o` did not: the opener receives the hovered entry whether it is a
+file or a directory, and Fresh opens either.
+
 ## SSH
 
 One `ControlMaster` per host; every later `ssh`/`ya`/probe reuses it, so spawns

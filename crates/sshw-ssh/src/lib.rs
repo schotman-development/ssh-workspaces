@@ -23,9 +23,11 @@
 pub mod config;
 pub mod events;
 pub mod master;
+pub mod opener;
 pub mod probe;
 
 pub use config::{SshHost, hosts};
 pub use events::{ClientId, EventKind, SubMessage, YaziEvent, YaziSub, YaziTracker};
 pub use master::{ConnState, Master, Output, exec, ssh_argv, ssh_argv_tty};
+pub use opener::{install as install_opener, requested_path};
 pub use probe::{HostCaps, ProbeCache, probe};

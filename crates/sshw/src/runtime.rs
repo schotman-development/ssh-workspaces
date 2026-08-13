@@ -24,8 +24,16 @@ use sshw_term::{PtyCommand, PtySession, PtySize};
 /// Something a background thread learned about a host.
 #[derive(Debug)]
 pub enum RuntimeEvent {
-    Connected { host: String, caps: Box<HostCaps> },
-    ConnectFailed { host: String, reason: String },
+    Connected {
+        host: String,
+        caps: Box<HostCaps>,
+        /// Path of the `$EDITOR` shim, absent if it could not be installed.
+        opener: Option<String>,
+    },
+    ConnectFailed {
+        host: String,
+        reason: String,
+    },
 }
 
 /// One host's live connection, capabilities, and Yazi picture.
@@ -34,6 +42,8 @@ pub struct HostConn {
     pub caps: Option<HostCaps>,
     /// Live view of every Yazi on this host. Kept fed by [`Runtime::pump`].
     pub tracker: YaziTracker,
+    /// Absolute path of the `$EDITOR` shim on the host, when it installed.
+    pub opener: Option<String>,
     sub: Option<YaziSub>,
     sub_rx: Option<Receiver<SubMessage>>,
 }
@@ -95,9 +105,10 @@ impl Runtime {
         let tx = self.sender();
         thread::spawn(move || {
             let event = match connect_and_probe(&host) {
-                Ok(caps) => RuntimeEvent::Connected {
+                Ok((caps, opener)) => RuntimeEvent::Connected {
                     host,
                     caps: Box::new(caps),
+                    opener,
                 },
                 Err(err) => RuntimeEvent::ConnectFailed {
                     host,
@@ -112,7 +123,7 @@ impl Runtime {
     }
 
     /// Record a successful connection and start following its Yazis.
-    pub fn adopt(&mut self, host: &str, caps: HostCaps) {
+    pub fn adopt(&mut self, host: &str, caps: HostCaps, opener: Option<String>) {
         let mut master = Master::new(host);
         // The background thread already opened the socket; this just reads the
         // state back so `refresh` reports Connected rather than Disconnected.
@@ -122,6 +133,7 @@ impl Runtime {
             master,
             caps: Some(caps),
             tracker: YaziTracker::new(),
+            opener,
             sub: None,
             sub_rx: None,
         };
@@ -233,7 +245,19 @@ impl Runtime {
                 let start = caps.home.clone();
                 let id = client_id.to_string();
                 let browse = cmds.browse.as_deref().unwrap_or(yazi);
-                ssh_argv_tty(host, &[browse, "--client-id", &id, &start])
+
+                // `env VAR=… cmd` rather than exporting through ssh: SendEnv
+                // needs matching AcceptEnv in the host's sshd config, which we
+                // cannot count on and must not ask the user to change.
+                let mut remote: Vec<String> = vec!["env".to_string()];
+                if let Some(shim) = self.hosts.get(host).and_then(|c| c.opener.as_ref()) {
+                    for (key, value) in sshw_ssh::opener::env(shim) {
+                        remote.push(format!("{key}={value}"));
+                    }
+                }
+                remote.extend([browse.to_string(), "--client-id".to_string(), id, start]);
+                let borrowed: Vec<&str> = remote.iter().map(String::as_str).collect();
+                ssh_argv_tty(host, &borrowed)
             }
 
             // The one kind that runs locally. Fresh *is* the download/upload
@@ -312,12 +336,17 @@ impl Runtime {
     }
 }
 
-fn connect_and_probe(host: &str) -> Result<HostCaps> {
+fn connect_and_probe(host: &str) -> Result<(HostCaps, Option<String>)> {
     let mut master = Master::new(host);
     master
         .connect()
         .with_context(|| format!("connecting to {host}"))?;
-    sshw_ssh::probe(host).with_context(|| format!("probing {host}"))
+    let caps = sshw_ssh::probe(host).with_context(|| format!("probing {host}"))?;
+    // A host that will not take the shim — read-only home, no write permission —
+    // is still perfectly usable; you lose `o` inside Yazi and fall back to
+    // prefix+e. So this never fails the connection, it just reports absence.
+    let opener = sshw_ssh::install_opener(host, &caps.home).ok();
+    Ok((caps, opener))
 }
 
 /// The commands sshw runs on the user's behalf, from config.
