@@ -288,7 +288,16 @@ pub enum SubMessage {
 /// `ya` is invoked by absolute path from [`crate::probe::HostCaps`] because a
 /// non-interactive ssh will not find it on `PATH`.
 pub fn sub_argv(host: &str, ya: &str, kinds: &str) -> Vec<String> {
-    master::ssh_argv(host, &[ya, "sub", kinds])
+    // `-tt` is not about interactivity here, it is about cleanup. Without a
+    // remote pty, killing our local `ssh` leaves `ya sub` running on the host
+    // forever: it blocks reading Yazi's socket, so it never notices the closed
+    // stdout. With a pty, the connection dying tears the pty down and the
+    // remote process gets SIGHUP. Every abnormal sshw exit would otherwise leak
+    // one subscription per host, and they accumulate silently.
+    //
+    // The cost is that output now arrives CRLF-terminated; `parse_line` trims
+    // both, and `a_line_survives_crlf_and_padding` pins that.
+    master::ssh_argv_tty(host, &[ya, "sub", kinds])
 }
 
 /// A running `ya sub` subscription.
@@ -728,6 +737,15 @@ mod tests {
             argv.last().unwrap(),
             "/home/claude/.local/bin/ya sub cd,hover"
         );
+    }
+
+    #[test]
+    fn subscription_forces_a_remote_tty_so_it_cannot_be_orphaned() {
+        // Not cosmetic: without -tt, `ya sub` blocks on Yazi's socket and never
+        // notices our closed stdout, so every abnormal sshw exit leaves one
+        // running on the host forever.
+        let argv = sub_argv("lo-test", "ya", DEFAULT_KINDS);
+        assert!(argv.contains(&"-tt".to_string()), "{argv:?}");
     }
 
     #[test]

@@ -50,10 +50,48 @@ once and every later pane, probe, and subscription starts instantly.
 
 ## Status
 
-**Early.** The foundation crates are landing; the client is not usable yet. See
-`docs/cli-contracts.md` for the verified behaviour of the tools this builds on —
-including the one that bites: Fresh's advertised `user@host:path` syntax silently
-opens a *local* file, so `sshw` only ever emits the `ssh://` form.
+**Usable.** The loop above works end to end: open a host, browse it with Yazi,
+press `prefix+e`, and Fresh opens on that remote path with its own file
+explorer, its remote grep, and language servers running host-side.
+
+Working: hosts read from `~/.ssh/config`, one `ControlMaster` per host opened in
+the background, remote shells, Yazi panes on the host, local Fresh panes on
+`ssh://` targets, the live handoff, tabs, recursive splits, zoom, a host picker,
+and a sidebar showing connection state and the live remote path.
+
+Not yet: the background server, so detaching and reattaching is not possible and
+quitting closes the panes. Sessions are not persisted across restarts. Mouse
+support, theming, and rebindable keys are stubs — `[theme]` and `[[keys.command]]`
+in the example config are not read yet.
+
+See `docs/cli-contracts.md` for the verified behaviour of the tools this builds
+on — including the one that bites: Fresh's advertised `user@host:path` syntax
+silently opens a *local* file, so `sshw` only ever emits the `ssh://` form.
+
+## Use
+
+```sh
+sshw                      # pick a host with prefix+w
+sshw prod                 # open a host straight away
+sshw hosts                # what sshw found in ~/.ssh/config
+sshw probe prod           # is it reachable, and does it have yazi?
+sshw explain prod ~/srv   # the exact commands, without running them
+```
+
+| Key | |
+| --- | --- |
+| `prefix+w` | open a host |
+| `prefix+y` | Yazi pane, **on the host** |
+| `prefix+e` | open what Yazi is looking at in the editor |
+| `prefix+enter` | shell on the host |
+| `prefix+v` / `prefix+-` | split vertical / horizontal |
+| `prefix+h j k l` | focus pane |
+| `prefix+z` / `prefix+x` | zoom / close pane |
+| `prefix+c` / `n` / `p` | new tab / next / previous |
+| `prefix+?` | everything else |
+
+The prefix is `ctrl+b`, as in Herdr and tmux. Press it twice to send a literal
+`ctrl+b` to the pane.
 
 ## Install
 
@@ -82,15 +120,6 @@ macOS will quarantine a binary downloaded with a browser. Either fetch it with
 xattr -d com.apple.quarantine sshw
 ```
 
-> **Nothing is worth installing yet.** The only release so far is `v0.0.1`, a
-> prerelease that exists to prove the build and download path — the binary runs
-> and does nothing else. Because it is flagged as a prerelease, the `latest` URL
-> above does not resolve to it; that link starts working at `v0.1.0`, the first
-> real release. To fetch the stub anyway, name the tag explicitly:
->
-> ```sh
-> curl -sSL https://github.com/schotman-development/ssh-workspaces/releases/download/v0.0.1/sshw-x86_64-unknown-linux-musl.tar.gz | tar xz
-> ```
 
 ## Build
 
